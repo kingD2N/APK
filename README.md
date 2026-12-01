@@ -15,12 +15,33 @@ Grab the APKs from [Releases](../../releases/latest).
 
 Signature verification has to be off on the device (CorePatch or similar). Then install the APK over the stock app like a normal update.
 
+## Update notifications
+
+Both apps check this repo for new builds by themselves. A few seconds after the app is opened (and every 3 hours while it stays open) they read the latest release; when it has a newer build of that app, a dialog shows the installed and the new version:
+
+- **Open release** opens the release page to download the APK
+- **Later** leaves a notification and asks again the next day
+- **Skip this version** stays quiet until the build after it
+
+Only a newer app version, or the same version with newer Morphe patches, counts as an update. The texts are in Indonesian when the app language is Indonesian.
+
+The check reads `update.json`, which every release carries (`https://github.com/kingD2N/APK/releases/latest/download/update.json`), so it doesn't touch the GitHub API rate limit.
+
+### Source
+
+The notifier is a Morphe patch of its own, in [`updater/`](updater):
+
+- `patches/.../UpdateNotifierPatch.kt`: the patch "Update notifier". It adds a content provider to the manifest, so it starts with the app without hooking any app code, and writes the repo and the APK file name into the extension. Options: `repository` (default `kingD2N/APK`) and `releaseAsset`.
+- `extensions/updater/.../UpdateChecker.java`: the check, the dialog and the notification. `Releases.java` reads the release and decides what is an update.
+
+The workflow builds it (`./gradlew :patches:buildAndroid`) and patches each app with both bundles. A change in `updater/` rebuilds the APKs on the next run even if the app and patch versions stay the same.
+
 ## Builds
 
 `.github/workflows/morphe-root.yml` grabs the latest Morphe CLI and patches (dev channel), picks the newest app version those patches support and patches it.
 
 The stock APK is tried from APKMirror, Uptodown, archive.org, APKPure and Google Play, in that order. Only a full APK signed by Google is used. If the newest supported version isn't up anywhere yet, the build stops instead of falling back to an older one. Google Play needs the `GPLAY_EMAIL` and `GPLAY_AAS_TOKEN` secrets; without them that source is skipped.
 
-SHA-256 checksums are listed in each release's notes.
+SHA-256 checksums are listed in each release's notes and in its `update.json`.
 
 It runs every day at 19:17 UTC. If nothing changed since the last release it skips the build. You can also start it by hand from the Actions tab and choose the app, patch channel, version, or a direct APK link.

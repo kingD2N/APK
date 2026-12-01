@@ -1,0 +1,11 @@
+[versions]
+# Keep in step with the Morphe CLI the workflow downloads (morphe-desktop): a bundle built for a
+# newer patcher than the CLI has may use API the CLI lacks.
+morphe-patcher = "2.7.0"
+#noinspection GradleDependency
+smali = "5a5249e22f"
+
+[libraries]
+# Added by the Morphe Gradle plugin, declared here only so the version above is used.
+#noinspection UnusedVersionCatalogEntry
+morphe-patcher = { module = "app.morphe:morphe-patcher", version.ref = "morphe-patcher" }
