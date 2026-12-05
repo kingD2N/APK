@@ -30,7 +30,27 @@ private object DefaultsJson {
         if (!text.contains(BACKUP_FORMAT)) {
             throw PatchException("$DEFAULTS_RESOURCE is not a Gboard Patches backup")
         }
-        return text
+        // One line: JSON strings cannot hold raw line breaks, so the line breaks and the
+        // indentation after them are all outside strings.
+        return text.trim().replace(Regex("\\r?\\n\\s*"), "")
+    }
+}
+
+/**
+ * returnEarly() puts the value into a smali const-string as it is, so quotes, backslashes,
+ * line breaks and non-ASCII characters (the emoji of the top row slots) must be escaped first.
+ */
+private fun smaliString(value: String): String = buildString(value.length + 64) {
+    for (c in value) {
+        when {
+            c == '\\' -> append("\\\\")
+            c == '"' -> append("\\\"")
+            c == '\n' -> append("\\n")
+            c == '\r' -> append("\\r")
+            c == '\t' -> append("\\t")
+            c.code < 0x20 || c.code > 0x7e -> append("\\u%04x".format(c.code))
+            else -> append(c)
+        }
     }
 }
 
@@ -48,7 +68,7 @@ val ingresDefaultsPatch = patch(
 
     execute {
         Fingerprint(definingClass = EXTENSION_CLASS, name = "getDefaults")
-            .method.returnEarly(DefaultsJson.load())
+            .method.returnEarly(smaliString(DefaultsJson.load()))
     }
 
     finalize {
