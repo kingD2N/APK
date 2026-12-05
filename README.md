@@ -45,3 +45,14 @@ The stock APK is tried from APKMirror, Uptodown, archive.org, APKPure and Google
 SHA-256 checksums are listed in each release's notes and in its `update.json`.
 
 It runs every day at 19:17 UTC. If nothing changed since the last release it skips the build. You can also start it by hand from the Actions tab and choose the app, patch channel, version, or a direct APK link.
+
+## Gboard (ingres ROM)
+
+`.github/workflows/gboard-ingres.yml` builds the Gboard that the ingres EvoX ROM ships in place of the stock Gboard:
+
+- [Gboard Patches](https://github.com/jasonwu1994/Gboard-patches) (all default patches except `Package Rename`, so the package stays `com.google.android.inputmethod.latin`)
+- **Ingres default settings**, a patch of its own in [`gboard/`](gboard): the Gboard Patches backup in `gboard/patches/src/main/resources/gboard/ingres-defaults.json` is restored the first time Gboard starts with empty Gboard Patches settings. Settings the user already made are never overwritten; clearing Gboard's data brings the defaults back. Secrets of the original backup (FTP password, web clipboard tokens and pairing codes, the selected theme pack) were left out.
+
+To change the defaults, export a backup from Gboard Patches (Backup & Restore), remove the secrets above and replace `ingres-defaults.json`. A push to `gboard/` starts a new build.
+
+The APK goes to the fixed release tag [`gboard-ingres`](../../releases/tag/gboard-ingres) (`Gboard-ingres.apk`, its `.sha256` and `info.json`). That release is never marked as latest, so the YouTube update notifier keeps reading the YouTube releases. With `signature=original` the APK keeps Google's signature: it works as a system app in the ROM, or over the stock Gboard with CorePatch.

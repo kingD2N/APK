@@ -1,0 +1,353 @@
+name: Gboard ingres (Gboard Patches + default settings) · kingD2N
+
+# Builds the Gboard that the ingres EvoX ROM ships instead of the stock Gboard:
+#  1. Latest Morphe CLI + Gboard Patches (jasonwu1994/Gboard-patches)
+#  2. Newest Gboard version those patches support (arm64-v8a, full APK signed by Google)
+#  3. Patch with Gboard Patches (all default patches except "Package Rename", so the package
+#     stays com.google.android.inputmethod.latin) + "Ingres default settings" from gboard/
+#     (restores gboard/patches/src/main/resources/gboard/ingres-defaults.json on a fresh Gboard)
+#  4. Publish to the fixed release tag "gboard-ingres" (never marked as latest, so the
+#     YouTube update notifier keeps reading the YouTube releases):
+#       https://github.com/<repo>/releases/download/gboard-ingres/Gboard-ingres.apk
+#     build-evox.sh downloads it from there.
+
+on:
+  workflow_dispatch:
+    inputs:
+      gboard_version:
+        description: "Gboard version, e.g. 18.5.4.993608717-release-arm64-v8a (empty = newest supported)"
+        type: string
+        default: ""
+      apk_url:
+        description: "Optional: direct link to the stock Gboard APK (full APK, arm64-v8a)"
+        type: string
+        default: ""
+      patches_tag:
+        description: "Gboard Patches release tag (empty = latest)"
+        type: string
+        default: ""
+      signature:
+        description: "original = keep Google's signature (as a system app in the ROM, or with CorePatch), custom = sign with your keystore"
+        type: choice
+        options: [original, custom]
+        default: original
+      force_build:
+        description: "Rebuild even if the release already has these versions"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: [".github/workflows/gboard-ingres.yml", "gboard/**"]
+
+permissions:
+  contents: write
+  # The Morphe Gradle plugin & patcher come from GitHub Packages
+  packages: read
+
+concurrency:
+  group: gboard-ingres
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  RELEASE_REPO: ${{ github.repository }}
+  RELEASE_TAG: gboard-ingres
+  ASSET: Gboard-ingres.apk
+  PKG: com.google.android.inputmethod.latin
+  ARCH: arm64-v8a
+  # Google's Gboard signing certificates (SHA-256)
+  OFFICIAL_CERTS: "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83,7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053"
+  SIGNATURE: ${{ inputs.signature || 'original' }}
+  FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_build }}
+  GBOARD_VERSION: ${{ inputs.gboard_version || '' }}
+  APK_URL: ${{ inputs.apk_url || '' }}
+  PATCHES_TAG_INPUT: ${{ inputs.patches_tag || '' }}
+
+jobs:
+  defaults:
+    name: Default settings patch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      rev: ${{ steps.mpp.outputs.rev }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Build the patch bundle
+        working-directory: gboard
+        env:
+          # GitHub Packages (Morphe Gradle plugin & patcher) needs a token even for public packages
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          python3 -c "import json,sys; d=json.load(open('patches/src/main/resources/gboard/ingres-defaults.json')); assert d['format']=='gboard.patches.backup', 'not a Gboard Patches backup'"
+          chmod +x gradlew
+          ./gradlew :patches:buildAndroid --no-daemon --stacktrace
+
+      - name: Collect the bundle
+        id: mpp
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          MPP=$(find gboard/patches/build/libs -maxdepth 1 -name 'patches-*.mpp' | head -n1)
+          [ -n "$MPP" ] || { echo "::error::patches-*.mpp not built"; exit 1; }
+          cp "$MPP" dist/kingd2n-gboard.mpp
+          unzip -l dist/kingd2n-gboard.mpp | grep -q 'extensions/gboarddefaults.mpe' \
+            || { echo "::error::The bundle has no extensions/gboarddefaults.mpe"; exit 1; }
+          unzip -l dist/kingd2n-gboard.mpp | grep -q 'gboard/ingres-defaults.json' \
+            || { echo "::error::The bundle has no gboard/ingres-defaults.json"; exit 1; }
+          # Tree hash of gboard/: a release built with another one is rebuilt
+          echo "rev=$(git rev-parse HEAD:gboard)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: gboard-defaults-mpp
+          path: dist/kingd2n-gboard.mpp
+          retention-days: 3
+
+  build:
+    needs: defaults
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DEFAULTS_REV: ${{ needs.defaults.outputs.rev }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Download Morphe CLI, Gboard Patches & apkeep
+        run: |
+          set -euo pipefail
+          mkdir -p bins
+          export MORPHE_DATA_DIR="$RUNNER_TEMP/morphe-data"; mkdir -p "$MORPHE_DATA_DIR"
+          echo "MORPHE_DATA_DIR=$MORPHE_DATA_DIR" >> "$GITHUB_ENV"
+
+          # Newest CLI (pre-releases included), as morphe-root.yml's dev channel: the kingD2N
+          # bundle is built for the patcher version in gboard/gradle/libs.versions.toml
+          CLI_TAG=$(gh api "repos/MorpheApp/morphe-desktop/releases?per_page=30" --jq '[.[] | select(.draft | not)][0].tag_name')
+          if [ -n "$PATCHES_TAG_INPUT" ]; then
+            PATCHES_TAG="$PATCHES_TAG_INPUT"
+          else
+            PATCHES_TAG=$(gh api "repos/jasonwu1994/Gboard-patches/releases/latest" --jq '.tag_name')
+          fi
+          echo "Morphe CLI     : $CLI_TAG"
+          echo "Gboard Patches : $PATCHES_TAG"
+          echo "CLI_TAG=$CLI_TAG" >> "$GITHUB_ENV"
+          echo "PATCHES_TAG=$PATCHES_TAG" >> "$GITHUB_ENV"
+
+          gh release download "$CLI_TAG" -R MorpheApp/morphe-desktop -p '*-all.jar' -O bins/morphe.jar --clobber
+          gh release download "$PATCHES_TAG" -R jasonwu1994/Gboard-patches -p '*.mpp' -O bins/gboard-patches.mpp --clobber
+          gh release download -R EFForg/apkeep -p 'apkeep-x86_64-unknown-linux-gnu' -O bins/apkeep --clobber
+          chmod +x bins/apkeep
+          java -jar bins/morphe.jar --version || true
+          sudo python3 -m pip install --quiet --break-system-packages beautifulsoup4
+
+      - name: Download the default settings patch
+        uses: actions/download-artifact@v8
+        with:
+          name: gboard-defaults-mpp
+          path: bins
+
+      - name: Find the Gboard version
+        run: |
+          set -euo pipefail
+          if [ -n "$GBOARD_VERSION" ]; then
+            VER="$GBOARD_VERSION"
+          else
+            java -jar bins/morphe.jar list-versions --patches bins/gboard-patches.mpp -f "$PKG" 2>&1 | tee versions.txt
+            # e.g. 18.5.4.993608717-release-arm64-v8a; only the full release build for this arch
+            VER=$(grep -oE "\b[0-9]+(\.[0-9]+)+-release-$ARCH\b" versions.txt | sort -uVr | head -n1 || true)
+          fi
+          [ -n "$VER" ] || { echo "::error::No supported Gboard $ARCH version found"; exit 1; }
+          echo "Target version: $VER"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+
+      - name: Check the existing release
+        id: check
+        run: |
+          set -euo pipefail
+          mkdir -p prev
+          if gh release download "$RELEASE_TAG" -R "$RELEASE_REPO" -p info.json -D prev --clobber 2>/dev/null; then
+            cat prev/info.json
+            SAME=$(jq -r --arg v "$VER" --arg p "$PATCHES_TAG" --arg r "$DEFAULTS_REV" --arg s "$SIGNATURE" \
+              '(.gboard == $v and .patches == $p and .defaults == $r and .signature == $s)' prev/info.json)
+            if [ "$SAME" = "true" ] && [ "$FORCE_BUILD" != "true" ]; then
+              echo "The release already has Gboard $VER with Gboard Patches $PATCHES_TAG, nothing to do."
+              echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Download stock Gboard
+        if: steps.check.outputs.skip != 'true'
+        id: apk
+        run: |
+          set -euo pipefail
+          mkdir -p apk
+          AAPT2=$(find "${ANDROID_HOME:-/nonexistent}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n1 || true)
+          echo "AAPT2=$AAPT2" >> "$GITHUB_ENV"
+          BASE="${VER%%-*}"
+
+          # check <file> <source>: full zip, exact version, arm64 libs, Google's signature
+          check() {
+            python3 -I gboard/tools/test_zip.py "$1" || { echo "::warning::$2: corrupted, skipping"; return 1; }
+            if [ -n "$AAPT2" ]; then
+              local got; got=$("$AAPT2" dump badging "$1" 2>/dev/null | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n1)
+              [ "$got" = "$VER" ] || { echo "::warning::$2: version '$got', not $VER, skipping"; return 1; }
+            fi
+            unzip -l "$1" | grep -q "lib/$ARCH/" || { echo "::warning::$2: no $ARCH libs, skipping"; return 1; }
+            if ! python3 -I gboard/tools/verify_sig.py "$1" "$OFFICIAL_CERTS"; then
+              if [ "$SIGNATURE" = "original" ]; then
+                echo "::warning::$2: not signed by Google, skipping"; return 1
+              fi
+              echo "::warning::$2: not signed by Google, accepted because signature=custom"
+            fi
+          }
+
+          GOT=""
+          if [ -n "$APK_URL" ]; then
+            curl -fL --retry 3 -o apk/stock.apk "$APK_URL"
+            check apk/stock.apk apk_url && GOT=apk/stock.apk
+          else
+            echo "== Trying APKMirror =="
+            if python3 gboard/tools/fetch_gboard.py "$VER" apk/stock.apk && check apk/stock.apk apkmirror; then
+              GOT=apk/stock.apk
+            fi
+            if [ -z "$GOT" ]; then
+              for v in "$VER" "$BASE"; do
+                echo "== Trying APKPure ($v) =="
+                rm -rf apk/*
+                ./bins/apkeep -a "$PKG@$v" -d apk-pure -o "acknowledge_dangers=true,arch=$ARCH" apk/ || continue
+                f=$(find apk -maxdepth 1 -type f -name '*.apk' | head -n1)
+                if [ -n "$f" ] && check "$f" apkpure; then GOT="$f"; break; fi
+              done
+            fi
+          fi
+          [ -n "$GOT" ] || { echo "::error::Stock Gboard $VER (full APK, $ARCH, signed by Google) not found. Pass a direct link via apk_url."; exit 1; }
+          ls -la apk
+          echo "file=$GOT" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare keystore
+        if: steps.check.outputs.skip != 'true' && env.SIGNATURE == 'custom'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          KEYSTORE_ENTRY_PASSWORD: ${{ secrets.KEYSTORE_ENTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : > ks_args.txt
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/morphe.keystore"
+            ENTRY_PW="${KEYSTORE_ENTRY_PASSWORD:-${KEYSTORE_PASSWORD:-}}"
+            printf '%s\n' --keystore "$RUNNER_TEMP/morphe.keystore" > ks_args.txt
+            if [ -n "${KEYSTORE_PASSWORD:-}" ]; then printf '%s\n' --keystore-password "$KEYSTORE_PASSWORD" >> ks_args.txt; fi
+            if [ -n "${KEYSTORE_ALIAS:-}" ]; then printf '%s\n' --keystore-entry-alias "$KEYSTORE_ALIAS" >> ks_args.txt; fi
+            if [ -n "$ENTRY_PW" ]; then printf '%s\n' --keystore-entry-password "$ENTRY_PW" >> ks_args.txt; fi
+            echo "Using keystore from secrets."
+          else
+            echo "::warning::KEYSTORE_BASE64 is not set: signing with a random key."
+          fi
+
+      - name: Patch Gboard
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          OUT="out/$ASSET"
+          PATCHED="$OUT"
+          if [ "$SIGNATURE" = "original" ]; then PATCHED="out/unsigned.apk"; fi
+
+          # Gboard Patches: default patches, but keep the package name (no "Package Rename")
+          # kingD2N bundle: "Ingres default settings"
+          ARGS=(patch
+            -p bins/gboard-patches.mpp -d "Package Rename"
+            -p bins/kingd2n-gboard.mpp -e "Ingres default settings"
+            -o "$PATCHED" -r out/result.json --continue-on-error)
+          if [ "$SIGNATURE" = "original" ]; then
+            ARGS+=(--unsigned)
+          else
+            mapfile -t KS < ks_args.txt
+            ARGS+=("${KS[@]}")
+          fi
+          java -jar bins/morphe.jar "${ARGS[@]}" "${{ steps.apk.outputs.file }}"
+
+          jq '{applied: .appliedPatches, failed: .failedPatches}' out/result.json || true
+          for p in "Ingres default settings" "Backup & Restore"; do
+            jq -e --arg p "$p" '.appliedPatches | index($p) != null' out/result.json >/dev/null \
+              || { echo "::error::The patch \"$p\" was not applied"; exit 1; }
+          done
+
+          if [ "$SIGNATURE" = "original" ]; then
+            # --unsigned skips zip alignment: uncompressed native libs must sit on page boundaries
+            ZIPALIGN=$(find "${ANDROID_HOME:-/nonexistent}/build-tools" -name zipalign -type f 2>/dev/null | sort -V | tail -n1 || true)
+            [ -n "$ZIPALIGN" ] || { echo "::error::zipalign not found in the Android SDK"; exit 1; }
+            "$ZIPALIGN" -f -P 16 4 "$PATCHED" "$PATCHED.aligned" 2>/dev/null || "$ZIPALIGN" -f -p 4 "$PATCHED" "$PATCHED.aligned"
+            mv -f "$PATCHED.aligned" "$PATCHED"
+            python3 -I gboard/tools/keep_original_signature.py "${{ steps.apk.outputs.file }}" "$PATCHED" "$OUT"
+            rm -f "$PATCHED"
+          fi
+
+          [ -f "$OUT" ] || { echo "::error::Patched APK not found"; exit 1; }
+          python3 -I gboard/tools/test_zip.py "$OUT" || { echo "::error::Patched APK is corrupted"; exit 1; }
+          python3 -I gboard/tools/check_align.py "$OUT" || { echo "::error::Patched APK is not aligned"; exit 1; }
+          if [ -n "$AAPT2" ]; then
+            "$AAPT2" dump badging "$OUT" | grep -q "package: name='$PKG'" \
+              || { echo "::error::The package name changed, Gboard would not replace the stock one"; exit 1; }
+            "$AAPT2" dump xmltree --file AndroidManifest.xml "$OUT" | grep -q 'app.kingd2n.extension.gboarddefaults.DefaultsProvider' \
+              || { echo "::error::The default settings provider is missing from the manifest"; exit 1; }
+          fi
+          sha256sum "$OUT"
+
+      - name: Publish the release
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          cd out
+          SHA=$(sha256sum "$ASSET" | cut -d' ' -f1)
+          echo "$SHA  $ASSET" > "$ASSET.sha256"
+          FAILED=$(jq -r '.failedPatches[]? | (.name // .patchName // tostring)' result.json 2>/dev/null || true)
+          jq -n --arg v "$VER" --arg p "$PATCHES_TAG" --arg c "$CLI_TAG" --arg r "$DEFAULTS_REV" \
+            --arg s "$SIGNATURE" --arg sha "$SHA" --arg a "$ASSET" \
+            '{gboard: $v, patches: $p, cli: $c, defaults: $r, signature: $s, asset: $a, sha256: $sha}' > info.json
+          {
+            echo "**Gboard** $VER · **Gboard Patches** $PATCHES_TAG · Morphe CLI $CLI_TAG"
+            echo
+            echo "Gboard for the ingres EvoX ROM (\`build-evox.sh\` puts it in place of the stock Gboard)."
+            echo "All default Gboard Patches except \`Package Rename\`, plus **Ingres default settings**:"
+            echo "the settings in \`gboard/patches/src/main/resources/gboard/ingres-defaults.json\` are restored"
+            echo "the first time Gboard starts with empty Gboard Patches settings (user settings are never overwritten)."
+            echo
+            if [ "$SIGNATURE" = "original" ]; then
+              echo "Signature: Google's original. Installs as a system app (ROM) or with CorePatch."
+            else
+              echo "Signature: custom keystore."
+            fi
+            if [ -n "$FAILED" ]; then
+              echo; echo "⚠️ Patches that failed to apply:"; while read -r l; do echo "- $l"; done <<< "$FAILED"
+            fi
+            echo
+            echo '```'
+            cat "$ASSET.sha256"
+            echo '```'
+          } > notes.md
+          gh release delete "$RELEASE_TAG" -R "$RELEASE_REPO" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$RELEASE_TAG" -R "$RELEASE_REPO" --latest=false \
+            --title "Gboard $VER · Gboard Patches $PATCHES_TAG (ingres)" --notes-file notes.md \
+            "$ASSET" "$ASSET.sha256" info.json
