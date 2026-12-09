@@ -11,7 +11,10 @@ import app.morphe.patcher.util.returnEarly
 private const val EXTENSION_CLASS = "Lapp/kingd2n/extension/gboarddefaults/GboardDefaults;"
 private const val PROVIDER_CLASS = "app.kingd2n.extension.gboarddefaults.DefaultsProvider"
 
-/** Backup exported by Gboard Patches (Backup & Restore), without device-specific secrets. */
+/**
+ * Backup exported by Gboard Patches (Backup & Restore), without device-specific secrets, plus
+ * a section "ingresGboardSettings" with Gboard's own settings (see GboardDefaults).
+ */
 private const val DEFAULTS_RESOURCE = "/gboard/ingres-defaults.json"
 private const val BACKUP_FORMAT = "\"gboard.patches.backup\""
 
@@ -57,8 +60,9 @@ private fun smaliString(value: String): String = buildString(value.length + 64) 
 @Suppress("unused")
 val ingresDefaultsPatch = patch(
     name = "Ingres default settings",
-    description = "Restores the bundled Gboard Patches settings the first time Gboard starts " +
-        "with empty Gboard Patches settings. Settings made by the user are never overwritten. " +
+    description = "Restores the bundled Gboard Patches settings and Gboard settings the first " +
+        "time Gboard starts with empty Gboard Patches settings. Settings made by the user are " +
+        "never overwritten. " +
         "Needs the Gboard Patches bundle (Backup & Restore).",
     default = true,
 ) {
