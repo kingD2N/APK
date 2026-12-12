@@ -20,7 +20,7 @@ on:
         description: "Morphe patches channel"
         type: choice
         options: [dev, stable]
-        default: dev
+        default: stable
       youtube_version:
         description: "YouTube version (empty = latest supported)"
         type: string
@@ -46,7 +46,7 @@ on:
         type: string
         default: "arm64-v8a"
       signature:
-        description: "original = keep Google's signature (accounts survive updates), custom = sign with your keystore"
+        description: "original = keep Google's signature (needed: without MicroG a re-signed YouTube crashes on launch), custom = sign with your keystore"
         type: choice
         options: [original, custom]
         default: original
@@ -71,8 +71,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CHANNEL: ${{ inputs.patches_channel || 'dev' }}
-  # push / schedule runs have no inputs, so they use the defaults below
+  # push / schedule runs have no inputs, so they use the defaults below:
+  # stable patches, experimental versions, arm64-v8a only, Google's signature, no forced rebuild
+  CHANNEL: ${{ inputs.patches_channel || 'stable' }}
   INCLUDE_EXPERIMENTAL: ${{ github.event_name != 'workflow_dispatch' || inputs.include_experimental }}
   STRIPLIBS: ${{ github.event_name != 'workflow_dispatch' && 'arm64-v8a' || inputs.striplibs }}
   FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_build }}
@@ -817,21 +818,28 @@ jobs:
           mkdir -p out
           HAVE=$(gh api "repos/$RELEASE_REPO/releases/latest" --jq '.assets[].name' 2>/dev/null || true)
           # Update notifier the APK in the latest release was built with (none before update.json existed)
-          REL_UPDATER=""
+          REL_UPDATER=""; REL_SIGNATURE=""
           if grep -qxF update.json <<< "$HAVE"; then
             mkdir -p "$RUNNER_TEMP/prev"
             gh release download -R "$RELEASE_REPO" -p update.json -D "$RUNNER_TEMP/prev" --clobber 2>/dev/null || true
             REL_UPDATER=$(jq -r --arg pkg "$PKG" '.apps[$pkg].updater // empty' "$RUNNER_TEMP/prev/update.json" 2>/dev/null || true)
+            REL_SIGNATURE=$(jq -r --arg pkg "$PKG" '.apps[$pkg].signature // empty' "$RUNNER_TEMP/prev/update.json" 2>/dev/null || true)
           fi
-          if [ "$FORCE_BUILD" != "true" ] && grep -qxF "$NAME" <<< "$HAVE" && [ "$REL_UPDATER" = "$UPDATER_REV" ]; then
+          # Same name but another signature mode (e.g. a custom-signed APK when original is asked) is rebuilt too
+          if [ "$FORCE_BUILD" != "true" ] && grep -qxF "$NAME" <<< "$HAVE" && [ "$REL_UPDATER" = "$UPDATER_REV" ] \
+             && [ "${REL_SIGNATURE:-}" = "$SIGNATURE" ]; then
             echo "$NAME is already in the latest release, reusing it instead of rebuilding."
             gh release download -R "$RELEASE_REPO" -p "$NAME" -D out --clobber
             echo "reused" > "out/$TAG_PREFIX.status"
             echo "$REL_UPDATER" > "out/$TAG_PREFIX.updater"
+            echo "$REL_SIGNATURE" > "out/$TAG_PREFIX.signature"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             if grep -qxF "$NAME" <<< "$HAVE" && [ "$REL_UPDATER" != "$UPDATER_REV" ]; then
               echo "The update notifier changed (release: ${REL_UPDATER:-none}, now: $UPDATER_REV), rebuilding $NAME."
+            fi
+            if grep -qxF "$NAME" <<< "$HAVE" && [ "${REL_SIGNATURE:-}" != "$SIGNATURE" ]; then
+              echo "The release has signature=${REL_SIGNATURE:-unknown}, now $SIGNATURE: rebuilding $NAME."
             fi
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -939,6 +947,7 @@ jobs:
           } > "out/$TAG_PREFIX.md"
           echo "built" > "out/$TAG_PREFIX.status"
           echo "$UPDATER_REV" > "out/$TAG_PREFIX.updater"
+          echo "$SIGNATURE" > "out/$TAG_PREFIX.signature"
           rm -f out/result.json
 
       - name: Upload ${{ matrix.app }}
@@ -1044,17 +1053,20 @@ jobs:
             ver=$(sed -E 's/^YouTube(-Music)?-(.+)-Morphe-.*/\2/' <<< "$asset")
             pv=$(sed -E 's/.*-Morphe-(.+)-ROOT\.apk$/\1/' <<< "$asset")
             # Update notifier of this APK: built or reused this run, else the one recorded for the carried over APK
-            upd=""
+            upd=""; sig=""
             if [ -f "$id.updater" ]; then
               upd=$(cat "$id.updater")
+              sig=$(cat "$id.signature" 2>/dev/null || true)
             elif [ -f ../prev/update.json ]; then
               upd=$(jq -r --arg pkg "$pkg" --arg asset "$asset" \
                 'if .apps[$pkg].asset == $asset then .apps[$pkg].updater // "" else "" end' ../prev/update.json)
+              sig=$(jq -r --arg pkg "$pkg" --arg asset "$asset" \
+                'if .apps[$pkg].asset == $asset then .apps[$pkg].signature // "" else "" end' ../prev/update.json)
             fi
             JSON=$(jq --arg pkg "$pkg" --arg app "$app" --arg ver "$ver" --arg pv "$pv" --arg asset "$asset" \
               --arg dl "https://github.com/$RELEASE_REPO/releases/download/$TAG/$asset" \
-              --arg sha "$(sha256sum "$f" | cut -d' ' -f1)" --arg upd "$upd" \
-              '.apps[$pkg] = {name: $app, version: $ver, patches: $pv, asset: $asset, url: $dl, sha256: $sha, updater: $upd}' \
+              --arg sha "$(sha256sum "$f" | cut -d' ' -f1)" --arg upd "$upd" --arg sig "$sig" \
+              '.apps[$pkg] = {name: $app, version: $ver, patches: $pv, asset: $asset, url: $dl, sha256: $sha, updater: $upd, signature: $sig}' \
               <<< "$JSON")
           done
           echo "$JSON" > update.json
