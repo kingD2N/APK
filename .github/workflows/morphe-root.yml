@@ -209,6 +209,9 @@ jobs:
       GPLAY_EMAIL: ${{ secrets.GPLAY_EMAIL }}
       GPLAY_AAS_TOKEN: ${{ secrets.GPLAY_AAS_TOKEN }}
       OFFICIAL_CERTS: ${{ matrix.certs }}
+      # Fewer Morphe patches applied than this = the APK version isn't one the patches target
+      # (YouTube gets ~135, YouTube Music ~65)
+      MIN_MORPHE_PATCHES: "20"
       CLI_TAG: ${{ needs.plan.outputs.cli_tag }}
       PATCH_TAG: ${{ needs.plan.outputs.patch_tag }}
       UPDATER_REV: ${{ needs.updater.outputs.rev }}
@@ -409,7 +412,8 @@ jobs:
           def apkmirror(page, version, arch, out):
               page = page.rstrip("/")
               slug = page.rsplit("/", 1)[-1]
-              release = f"{page}/{slug}-{version.replace('.', '-')}-release/"
+              # 21.49.127-SECONDARY -> youtube-21-49-127-secondary-release
+              release = f"{page}/{slug}-{version.replace('.', '-').lower()}-release/"
               try:
                   s = soup(release)
               except Exception as e:
@@ -726,9 +730,11 @@ jobs:
           else
             X=""; if [ "$INCLUDE_EXPERIMENTAL" = "true" ]; then X="-x"; fi
             java -jar bins/morphe.jar list-versions --patches bins/patches.mpp -f "$PKG" $X 2>&1 | tee versions.txt
-            # Grab every version string (e.g. 21.46.522 / 9.46.51), newest first
+            # Grab every version string (e.g. 21.46.522 / 9.46.51), newest first.
+            # Keep a build suffix such as -SECONDARY: that is a separate YouTube build with its own
+            # versionName, and the patches only apply to the exact versionName they target.
             # Only the newest supported version: no falling back to older ones
-            grep -oE '\b[0-9]{1,2}\.[0-9]{2}\.[0-9]{2,3}\b' versions.txt | sort -uVr | head -n 1 > candidates.txt
+            grep -oE '\b[0-9]{1,2}\.[0-9]{2}\.[0-9]{2,3}(-[A-Z]+)?' versions.txt | sort -uVr | head -n 1 > candidates.txt
           fi
           [ -s candidates.txt ] || { echo "::error::No supported $APP versions found"; exit 1; }
           echo "Target version: $(cat candidates.txt)"
@@ -886,6 +892,15 @@ jobs:
           jq -e '.appliedPatches | index("Update notifier") != null' out/result.json >/dev/null \
             || { echo "::error::The Update notifier patch was not applied"; exit 1; }
 
+          # A version the Morphe patches don't target (e.g. 21.49.127 when they target 21.49.127-SECONDARY)
+          # makes the CLI skip every patch as incompatible and still save an APK: stop such a stock APK here
+          MORPHE_APPLIED=$(jq '[.appliedPatches[] | select(. != "Update notifier")] | length' out/result.json)
+          echo "Morphe patches applied: $MORPHE_APPLIED"
+          if [ "$MORPHE_APPLIED" -lt "$MIN_MORPHE_PATCHES" ]; then
+            echo "::error::Only $MORPHE_APPLIED Morphe patches were applied (minimum $MIN_MORPHE_PATCHES): $APP ${{ steps.apk.outputs.version }} is not a version the patches target"
+            exit 1
+          fi
+
           if [ "$SIGNATURE" = "original" ]; then
             # --unsigned skips the signing step, and with it the zip alignment: uncompressed native libs
             # must sit on page boundaries or Android refuses the APK ("Failed to extract native libraries")
@@ -973,8 +988,9 @@ jobs:
           mkdir -p ../prev
           gh release download -R "$RELEASE_REPO" -p update.json -D ../prev --clobber 2>/dev/null || true
 
-          YT=$(compgen -G 'YouTube-[0-9]*.apk' | head -n1 | sed -E 's/^YouTube-([^-]+)-.*/\1/' || true)
-          YTM=$(compgen -G 'YouTube-Music-*.apk' | head -n1 | sed -E 's/^YouTube-Music-([^-]+)-.*/\1/' || true)
+          # Version incl. a build suffix: YouTube-21.49.127-SECONDARY-Morphe-... -> 21.49.127-SECONDARY
+          YT=$(compgen -G 'YouTube-[0-9]*.apk' | head -n1 | sed -E 's/^YouTube-(.+)-Morphe-.*/\1/' || true)
+          YTM=$(compgen -G 'YouTube-Music-*.apk' | head -n1 | sed -E 's/^YouTube-Music-(.+)-Morphe-.*/\1/' || true)
 
           TAG="morphe-${PATCH_TAG}"
           TITLE=""
@@ -1025,7 +1041,7 @@ jobs:
               YouTube-[0-9]*)  id=youtube; pkg=com.google.android.youtube;            app="YouTube" ;;
               *) continue ;;
             esac
-            ver=$(sed -E 's/^YouTube(-Music)?-([0-9.]+)-.*/\2/' <<< "$asset")
+            ver=$(sed -E 's/^YouTube(-Music)?-(.+)-Morphe-.*/\2/' <<< "$asset")
             pv=$(sed -E 's/.*-Morphe-(.+)-ROOT\.apk$/\1/' <<< "$asset")
             # Update notifier of this APK: built or reused this run, else the one recorded for the carried over APK
             upd=""

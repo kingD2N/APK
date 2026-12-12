@@ -14,10 +14,13 @@ final class Releases {
 
     /**
      * Release asset names written by the build workflow, such as
-     * "YouTube-21.47.483-Morphe-2.5.0-dev.7-ROOT.apk" or "YouTube-Music-9.47.52-Morphe-2.5.0-dev.7-ROOT.apk".
-     * Group 1 is the app, group 2 the app version, group 3 the Morphe patches version.
+     * "YouTube-21.47.483-Morphe-2.5.0-dev.7-ROOT.apk", "YouTube-21.49.127-SECONDARY-Morphe-2.6.0-dev.11-ROOT.apk"
+     * or "YouTube-Music-9.47.52-Morphe-2.5.0-dev.7-ROOT.apk".
+     * Group 1 is the app, group 2 the app version (with a build suffix such as -SECONDARY),
+     * group 3 the Morphe patches version.
      */
-    private static final Pattern ASSET = Pattern.compile("^(.+?)-(\\d+(?:\\.\\d+)+)-Morphe-v?(.+?)-ROOT\\.apk$");
+    private static final Pattern ASSET = Pattern.compile(
+            "^(.+?)-(\\d+(?:\\.\\d+)+(?:-[A-Z]+)?)-Morphe-v?(.+?)-ROOT\\.apk$");
 
     /**
      * Morphe patches versions, such as "2.5.0" or "2.5.0-dev.7".
