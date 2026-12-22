@@ -10,10 +10,17 @@ Grab the APKs from [Releases](../../releases/latest).
 - `GmsCore support` and `Custom branding` are left out, so the package name, icon and app name stay stock
 - Settings entry shows up as **Morphe (Patch By kingD2N)**
 - The APKs keep Google's original signature, so your account stays signed in across updates
+- Play Store doesn't see them as outdated: the version code is set to the maximum, so it never offers the stock app as an update over them
 
 ## Installing
 
 Signature verification has to be off on the device (CorePatch or similar). Then install the APK over the stock app like a normal update.
+
+### Play Store
+
+The Morphe patch **Disable Play Store updates** sets the version code to 2147483647. Play Store then treats the installed app as newer than anything it has, so it shows no update and auto-update leaves it alone. The app itself still reads its real version code. Builds from this repo all carry the same version code, so they install over each other normally.
+
+Going back to the stock app needs an uninstall of the updates (or downgrade allowed in CorePatch). To build without it, untick `disable_play_store_updates` when starting the workflow by hand.
 
 ## Update notifications
 
@@ -38,13 +45,13 @@ The workflow builds it (`./gradlew :patches:buildAndroid`) and patches each app 
 
 ## Builds
 
-`.github/workflows/morphe-root.yml` grabs the latest Morphe CLI and patches (dev channel), picks the newest app version those patches support and patches it.
+`.github/workflows/morphe-root.yml` grabs the latest Morphe CLI and patches (stable channel), picks the newest app version those patches support and patches it.
 
 The stock APK is tried from APKMirror, Uptodown, archive.org, APKPure and Google Play, in that order. Only a full APK signed by Google is used. If the newest supported version isn't up anywhere yet, the build stops instead of falling back to an older one. Google Play needs the `GPLAY_EMAIL` and `GPLAY_AAS_TOKEN` secrets; without them that source is skipped.
 
 SHA-256 checksums are listed in each release's notes and in its `update.json`.
 
-It runs every day at 19:17 UTC. If nothing changed since the last release it skips the build. You can also start it by hand from the Actions tab and choose the app, patch channel, version, or a direct APK link.
+It runs every day at 19:17 UTC with: stable patches, experimental versions included, arm64-v8a, Google's signature, Play Store updates off. If nothing changed since the last release it skips the build. You can also start it by hand from the Actions tab and choose the app, patch channel, version, or a direct APK link.
 
 ## Gboard (ingres ROM)
 
