@@ -194,7 +194,7 @@ jobs:
         with:
           name: updater-mpp
           path: dist/kingd2n-updater.mpp
-          retention-days: 3
+          retention-days: 1
 
   build:
     needs: [plan, updater]
@@ -984,7 +984,7 @@ jobs:
         with:
           name: apk-${{ matrix.id }}
           path: out/
-          retention-days: 3
+          retention-days: 1
 
   release:
     needs: [plan, updater, build]
