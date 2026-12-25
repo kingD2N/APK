@@ -14,7 +14,18 @@ Grab the APKs from [Releases](../../releases/latest).
 
 ## Installing
 
-Signature verification has to be off on the device (CorePatch or similar). Then install the APK over the stock app like a normal update.
+**Recommended — `MorpheMount.zip` (no CorePatch).** A small KernelSU/Magisk module that mounts the Morphe APK over the stock app. The stock app is installed normally, so its Google signature is the one the system records — login works without MicroG and **no signature or digest verification has to be disabled** (no CorePatch / Patch Inti N).
+
+1. Flash `MorpheMount.zip` (from the release) once in KernelSU/Magisk.
+2. Install the **stock** YouTube / YouTube Music from the Play Store, same version as the APK.
+3. Put the Morphe APK in `/data/adb/morphe/` (keep "YouTube" or "YouTube Music" in the file name).
+4. Reboot, or tap the module's **Action** button in KernelSU.
+
+Turn off auto-update for YouTube in the Play Store so a stock update doesn't cover the mount. Updating later: replace the APK in `/data/adb/morphe/` and tap **Action** (or reboot). The mount log is `/data/adb/morphe/mount.log`.
+
+The module is built from [`mount/`](mount) and ships in every release as `MorpheMount.zip`.
+
+**Alternative — install the APK directly.** Possible, but the patched APK carries Google's signature over modified contents, so the device must have signature/digest verification off (CorePatch or similar) to accept it.
 
 ### Play Store
 

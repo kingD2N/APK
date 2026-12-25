@@ -1002,6 +1002,20 @@ jobs:
           merge-multiple: true
           path: out
 
+      - name: Checkout (mount module)
+        uses: actions/checkout@v7
+        with:
+          path: repo
+
+      - name: Build the mount module (MorpheMount.zip)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          # Modul KSU/Magisk: mount APK Morphe di atas aplikasi stok tanpa CorePatch.
+          # Isinya tidak bergantung versi aplikasi, jadi ikut di tiap rilis apa adanya.
+          ( cd repo/mount && zip -qr "$GITHUB_WORKSPACE/out/MorpheMount.zip" . -x '*.git*' )
+          ls -la out/MorpheMount.zip
+
       - name: Create one release for both apps
         run: |
           set -euo pipefail
@@ -1043,10 +1057,20 @@ jobs:
             echo
             echo "Root builds without MicroG. \`GmsCore support\` and \`Custom branding\` are disabled, so the package name, icon and app name stay original."
             if [ "${SIGNATURE}" = "original" ]; then
-              echo "The APKs carry the original Google signature, so your account stays signed in across updates. Signature/digest verification has to be disabled on the device (CorePatch or similar)."
+              echo "The APKs carry the original Google signature, so your account stays signed in across updates."
             else
-              echo "Signed with a custom keystore. Install over the stock apps with signature verification disabled."
+              echo "Signed with a custom keystore."
             fi
+            echo
+            echo "### Installing"
+            echo "**Recommended — no CorePatch:** flash \`MorpheMount.zip\` in KernelSU/Magisk once, then:"
+            echo "1. Install the **stock** YouTube / YouTube Music from the Play Store (same version as the APK below)."
+            echo "2. Put the Morphe APK in \`/data/adb/morphe/\` (keep \"YouTube\" / \"YouTube Music\" in the file name)."
+            echo "3. Reboot, or tap the module's **Action** button in KernelSU."
+            echo
+            echo "The module mounts the Morphe APK over the stock app. The stock app is installed normally, so its Google signature is the one the system records — login works without MicroG and **no signature/digest verification has to be disabled** (no CorePatch / Patch Inti N). Turn off auto-update for YouTube in the Play Store so a stock update doesn't cover the mount."
+            echo
+            echo "_Alternatively_, install the APK directly over the stock app — that still needs signature verification off (CorePatch or similar)."
             echo
             echo "Native libs: ${STRIPLIBS:-all architectures}"
             echo
@@ -1067,6 +1091,7 @@ jobs:
             echo "Check your download against these before installing, a broken download crashes or fails to install."
             echo '```'
             for f in ./*.apk; do sha256sum "$f" | sed 's#  \./#  #'; done
+            [ -f ./MorpheMount.zip ] && sha256sum ./MorpheMount.zip | sed 's#  \./#  #'
             echo '```'
           } > notes.md
 
@@ -1108,7 +1133,11 @@ jobs:
           echo "$JSON" > update.json
           cat update.json
 
+          RELEASE_FILES=(update.json)
+          for f in ./*.apk; do [ -f "$f" ] && RELEASE_FILES+=("$f"); done
+          [ -f ./MorpheMount.zip ] && RELEASE_FILES+=(./MorpheMount.zip)
+
           gh release delete "$TAG" -R "$RELEASE_REPO" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" -R "$RELEASE_REPO" --latest \
             --title "$TITLE" --notes-file notes.md \
-            ./*.apk update.json
+            "${RELEASE_FILES[@]}"
