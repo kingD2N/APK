@@ -31,6 +31,12 @@ The Morphe patch **Disable Play Store updates** sets the version code to 2147483
 
 Going back to the stock app needs an uninstall of the updates (or downgrade allowed in CorePatch). To build without it, untick `disable_play_store_updates` when starting the workflow by hand.
 
+## Default settings
+
+On the first run after a fresh install, kingD2N's exported Morphe settings are applied as the defaults — YouTube and YouTube Music each get their own set. It uses Morphe's own `Setting.importFromJSON`, which is a full replace, so it runs **only once** (a marker in a separate preferences store is set after it succeeds) and never touches settings again, keeping any changes you make later. Clearing the app's data brings the defaults back.
+
+The patch is in [`defaults/`](defaults), mirroring the update notifier: a patch bundles the settings JSON per app (`patches/src/main/resources/defaults/`) and adds a content provider that schedules the import a few seconds after the app starts (so Morphe's settings are loaded first). The workflow builds `kingd2n-defaults.mpp` and applies it to both apps. To change the defaults, export your settings from the app (Morphe settings → copy/export), drop them into the matching JSON, and push.
+
 ## Update notifications
 
 Both apps check this repo for new builds by themselves. A few seconds after the app is opened (and every 3 hours while it stays open) they read the latest release; when it has a newer build of that app, a dialog shows the installed and the new version:

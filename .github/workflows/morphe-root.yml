@@ -165,35 +165,43 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - name: Build the patch bundle
-        working-directory: updater
+      - name: Build the patch bundles
         env:
           # GitHub Packages (Morphe Gradle plugin & patcher) needs a token even for public packages
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          chmod +x gradlew
-          ./gradlew :patches:buildAndroid --no-daemon --stacktrace
+          for d in updater defaults; do
+            ( cd "$d" && chmod +x gradlew && ./gradlew :patches:buildAndroid --no-daemon --stacktrace )
+          done
 
-      - name: Collect the bundle
+      - name: Collect the bundles
         id: mpp
         run: |
           set -euo pipefail
           mkdir -p dist
-          MPP=$(find updater/patches/build/libs -maxdepth 1 -name 'patches-*.mpp' | head -n1)
-          [ -n "$MPP" ] || { echo "::error::patches-*.mpp not built"; exit 1; }
-          cp "$MPP" dist/kingd2n-updater.mpp
+          UPD=$(find updater/patches/build/libs -maxdepth 1 -name 'patches-*.mpp' | head -n1)
+          [ -n "$UPD" ] || { echo "::error::updater patches-*.mpp not built"; exit 1; }
+          cp "$UPD" dist/kingd2n-updater.mpp
           unzip -l dist/kingd2n-updater.mpp | grep -q 'extensions/updater.mpe' \
-            || { echo "::error::The bundle has no extensions/updater.mpe"; exit 1; }
-          # Tree hash of updater/: a release built with another one is rebuilt, even if the versions match
-          echo "rev=$(git rev-parse HEAD:updater)" >> "$GITHUB_OUTPUT"
+            || { echo "::error::The updater bundle has no extensions/updater.mpe"; exit 1; }
 
-      - name: Upload the bundle
+          DEF=$(find defaults/patches/build/libs -maxdepth 1 -name 'patches-*.mpp' | head -n1)
+          [ -n "$DEF" ] || { echo "::error::defaults patches-*.mpp not built"; exit 1; }
+          cp "$DEF" dist/kingd2n-defaults.mpp
+          unzip -l dist/kingd2n-defaults.mpp | grep -q 'extensions/defaults.mpe' \
+            || { echo "::error::The defaults bundle has no extensions/defaults.mpe"; exit 1; }
+
+          # Tree hash of updater/ + defaults/: a release built with other ones is rebuilt, even if
+          # the app and patch versions match.
+          echo "rev=$(git rev-parse HEAD:updater)-$(git rev-parse HEAD:defaults)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the bundles
         uses: actions/upload-artifact@v7
         with:
           name: updater-mpp
-          path: dist/kingd2n-updater.mpp
+          path: dist
           retention-days: 1
 
   build:
@@ -903,6 +911,7 @@ jobs:
             -p bins/patches.mpp "${MORPHE_SEL[@]}"
             -p bins/kingd2n-updater.mpp -e "Update notifier"
               -O "releaseAsset=\"${{ steps.check.outputs.name }}\"" -O "repository=\"$RELEASE_REPO\""
+            -p bins/kingd2n-defaults.mpp -e "Ingres default settings"
             -o "$PATCHED" -r out/result.json --continue-on-error)
           if [ -n "$STRIPLIBS" ]; then ARGS+=(--striplibs "$STRIPLIBS"); fi
           if [ "$SIGNATURE" = "original" ]; then
@@ -918,6 +927,10 @@ jobs:
           # --continue-on-error would let a failed update notifier through: without it the app never hears of updates
           jq -e '.appliedPatches | index("Update notifier") != null' out/result.json >/dev/null \
             || { echo "::error::The Update notifier patch was not applied"; exit 1; }
+
+          # Default settings are nice-to-have: a miss warns but does not fail the build.
+          jq -e '.appliedPatches | index("Ingres default settings") != null' out/result.json >/dev/null \
+            || echo "::warning::The Ingres default settings patch was not applied"
 
           # A version the Morphe patches don't target (e.g. 21.49.127 when they target 21.49.127-SECONDARY)
           # makes the CLI skip every patch as incompatible and still save an APK: stop such a stock APK here
@@ -949,6 +962,8 @@ jobs:
           if [ -n "$AAPT2" ]; then
             "$AAPT2" dump xmltree --file AndroidManifest.xml "$OUT" | grep -q 'app.kingd2n.extension.updater.UpdateProvider' \
               || { echo "::error::The update notifier provider is missing from the manifest"; exit 1; }
+            "$AAPT2" dump xmltree --file AndroidManifest.xml "$OUT" | grep -q 'app.kingd2n.extension.defaults.DefaultsProvider' \
+              || echo "::warning::The default-settings provider is missing from the manifest"
             VERSION_CODE=$("$AAPT2" dump badging "$OUT" 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
             echo "Version code: $VERSION_CODE"
             if [ "$PLAY_STORE_UPDATES" = "off" ] && [ "$VERSION_CODE" != "2147483647" ]; then
@@ -1094,6 +1109,8 @@ jobs:
             echo "Native libs: ${STRIPLIBS:-all architectures}"
             echo
             echo "Update notifier: when opened, the apps check the latest release of [$RELEASE_REPO](https://github.com/$RELEASE_REPO/releases/latest) and show a notice with a link to it when a newer build is out."
+            echo
+            echo "Default settings: on the first run after a fresh install, kingD2N's Morphe settings are applied as the defaults (YouTube and YouTube Music each have their own set). Your own later changes are kept."
             if [ "$PLAY_STORE_UPDATES" = "off" ]; then
               echo
               echo "Play Store updates: off. The version code is set to the maximum (2147483647), so Play Store never replaces the patched apps with the stock ones. Going back to stock needs an uninstall (or downgrade allowed in CorePatch)."
