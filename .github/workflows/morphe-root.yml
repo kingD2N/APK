@@ -1007,13 +1007,33 @@ jobs:
         with:
           path: repo
 
-      - name: Build the mount module (MorpheMount.zip)
+      - name: Carry over APKs for the module
         run: |
           set -euo pipefail
           mkdir -p out
-          # Modul KSU/Magisk: mount APK Morphe di atas aplikasi stok tanpa CorePatch.
-          # Isinya tidak bergantung versi aplikasi, jadi ikut di tiap rilis apa adanya.
-          ( cd repo/mount && zip -qr "$GITHUB_WORKSPACE/out/MorpheMount.zip" . -x '*.git*' )
+          # Modul all-in-one memuat kedua APK. Ambil dari rilis terakhir yang tidak dibuild run ini
+          # supaya zip selalu berisi YouTube DAN YouTube Music.
+          for pat in 'YouTube-[0-9]*' 'YouTube-Music-*'; do
+            if ! compgen -G "out/$pat.apk" >/dev/null; then
+              gh release download -R "$RELEASE_REPO" -p "$pat.apk" -D out 2>/dev/null \
+                && echo "Carried over $pat for the module" || echo "No previous $pat"
+            fi
+          done
+
+      - name: Build the all-in-one mount module (MorpheMount.zip)
+        run: |
+          set -euo pipefail
+          # Modul KSU-Next/Magisk: kedua APK Morphe ikut di dalam zip dan di-mount di atas aplikasi
+          # stok. Sekali flash, langsung aktif (bila aplikasi stok sudah terpasang). Tanpa CorePatch.
+          STAGE="$RUNNER_TEMP/morphemount"
+          rm -rf "$STAGE"; mkdir -p "$STAGE/apks"
+          cp repo/mount/module.prop repo/mount/customize.sh repo/mount/service.sh \
+             repo/mount/action.sh repo/mount/mountlib.sh "$STAGE/"
+          # APK dimasukkan dengan nama paketnya, supaya modul tahu memetakannya ke mana.
+          for f in out/YouTube-Music-*.apk; do [ -f "$f" ] && cp "$f" "$STAGE/apks/com.google.android.apps.youtube.music.apk"; done
+          for f in out/YouTube-[0-9]*.apk; do [ -f "$f" ] && cp "$f" "$STAGE/apks/com.google.android.youtube.apk"; done
+          echo "APK dalam modul:"; ls -la "$STAGE/apks"
+          ( cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/out/MorpheMount.zip" . -x '*.git*' )
           ls -la out/MorpheMount.zip
 
       - name: Create one release for both apps
@@ -1063,14 +1083,13 @@ jobs:
             fi
             echo
             echo "### Installing"
-            echo "**Recommended — no CorePatch:** flash \`MorpheMount.zip\` in KernelSU/Magisk once, then:"
-            echo "1. Install the **stock** YouTube / YouTube Music from the Play Store (same version as the APK below)."
-            echo "2. Put the Morphe APK in \`/data/adb/morphe/\` (keep \"YouTube\" / \"YouTube Music\" in the file name)."
-            echo "3. Reboot, or tap the module's **Action** button in KernelSU."
+            echo "**Recommended — \`MorpheMount.zip\` (all-in-one, no CorePatch).** One module with both APKs inside."
+            echo "1. Install the **stock** YouTube / YouTube Music from the Play Store (same versions as this release), and turn off their Play Store auto-update."
+            echo "2. Flash \`MorpheMount.zip\` once in KernelSU-Next (or Magisk). It copies both APKs to \`/data/adb/morphe/\` and mounts them right away."
             echo
-            echo "The module mounts the Morphe APK over the stock app. The stock app is installed normally, so its Google signature is the one the system records — login works without MicroG and **no signature/digest verification has to be disabled** (no CorePatch / Patch Inti N). Turn off auto-update for YouTube in the Play Store so a stock update doesn't cover the mount."
+            echo "The stock apps are installed normally, so their Google signature is what the system records — login works without MicroG and **no signature/digest verification has to be disabled** (no CorePatch / Patch Inti N). Updating: flash the newer zip, then tap the module's **Action** button in KernelSU."
             echo
-            echo "_Alternatively_, install the APK directly over the stock app — that still needs signature verification off (CorePatch or similar)."
+            echo "_Alternatively_, install an APK directly over the stock app — that still needs signature verification off (CorePatch or similar)."
             echo
             echo "Native libs: ${STRIPLIBS:-all architectures}"
             echo

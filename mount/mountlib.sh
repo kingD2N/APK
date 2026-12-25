@@ -54,9 +54,9 @@ mount_all() {
     [ -f "$apk" ] || continue
     found=1
     case "$(basename "$apk")" in
-      *[Mm]usic*)
+      com.google.android.apps.youtube.music.apk | *[Mm]usic*)
         mount_one "$apk" com.google.android.apps.youtube.music ;;
-      *[Yy]ou[Tt]ube* | *[Yy]outube*)
+      com.google.android.youtube.apk | *[Yy]ou[Tt]ube* | *[Yy]outube*)
         mount_one "$apk" com.google.android.youtube ;;
       *)
         log "nama tak dikenal: $(basename "$apk") (harus mengandung 'YouTube' atau 'YouTube Music')" ;;
