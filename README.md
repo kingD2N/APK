@@ -7,7 +7,7 @@ Grab the APKs from [Releases](../../releases/latest).
 ## What you get
 
 - **YouTube** and **YouTube Music**, arm64-v8a only, in one release
-- `GmsCore support` and `Custom branding` are left out, so the package name, icon and app name stay stock
+- `MicroG support` (formerly `GmsCore support`) and `Custom branding` are left out, so the package name, icon and app name stay stock. The build fails if the package name changes anyway
 - Settings entry shows up as **Morphe (Patch By kingD2N)**
 - The APKs keep Google's original signature, so your account stays signed in across updates
 - Play Store doesn't see them as outdated: the version code is set to the maximum, so it never offers the stock app as an update over them

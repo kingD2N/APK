@@ -836,24 +836,27 @@ jobs:
           mkdir -p out
           HAVE=$(gh api "repos/$RELEASE_REPO/releases/latest" --jq '.assets[].name' 2>/dev/null || true)
           # Update notifier the APK in the latest release was built with (none before update.json existed)
-          REL_UPDATER=""; REL_SIGNATURE=""; REL_PLAY=""
+          REL_UPDATER=""; REL_SIGNATURE=""; REL_PLAY=""; REL_PKGNAME=""
           if grep -qxF update.json <<< "$HAVE"; then
             mkdir -p "$RUNNER_TEMP/prev"
             gh release download -R "$RELEASE_REPO" -p update.json -D "$RUNNER_TEMP/prev" --clobber 2>/dev/null || true
             REL_UPDATER=$(jq -r --arg pkg "$PKG" '.apps[$pkg].updater // empty' "$RUNNER_TEMP/prev/update.json" 2>/dev/null || true)
             REL_SIGNATURE=$(jq -r --arg pkg "$PKG" '.apps[$pkg].signature // empty' "$RUNNER_TEMP/prev/update.json" 2>/dev/null || true)
             REL_PLAY=$(jq -r --arg pkg "$PKG" '.apps[$pkg].play_store_updates // empty' "$RUNNER_TEMP/prev/update.json" 2>/dev/null || true)
+            REL_PKGNAME=$(jq -r --arg pkg "$PKG" '.apps[$pkg].package_name // empty' "$RUNNER_TEMP/prev/update.json" 2>/dev/null || true)
           fi
           # Same name but another signature mode (e.g. a custom-signed APK when original is asked)
           # or another Play Store updates setting is rebuilt too
           if [ "$FORCE_BUILD" != "true" ] && grep -qxF "$NAME" <<< "$HAVE" && [ "$REL_UPDATER" = "$UPDATER_REV" ] \
-             && [ "$REL_SIGNATURE" = "$SIGNATURE" ] && [ "$REL_PLAY" = "$PLAY_STORE_UPDATES" ]; then
+             && [ "$REL_SIGNATURE" = "$SIGNATURE" ] && [ "$REL_PLAY" = "$PLAY_STORE_UPDATES" ] \
+             && [ "$REL_PKGNAME" = "$PKG" ]; then
             echo "$NAME is already in the latest release, reusing it instead of rebuilding."
             gh release download -R "$RELEASE_REPO" -p "$NAME" -D out --clobber
             echo "reused" > "out/$TAG_PREFIX.status"
             echo "$REL_UPDATER" > "out/$TAG_PREFIX.updater"
             echo "$REL_SIGNATURE" > "out/$TAG_PREFIX.signature"
             echo "$REL_PLAY" > "out/$TAG_PREFIX.playstore"
+            echo "$REL_PKGNAME" > "out/$TAG_PREFIX.pkgname"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             if grep -qxF "$NAME" <<< "$HAVE" && [ "$REL_UPDATER" != "$UPDATER_REV" ]; then
@@ -864,6 +867,9 @@ jobs:
             fi
             if grep -qxF "$NAME" <<< "$HAVE" && [ "$REL_PLAY" != "$PLAY_STORE_UPDATES" ]; then
               echo "The release has Play Store updates ${REL_PLAY:-on}, now $PLAY_STORE_UPDATES: rebuilding $NAME."
+            fi
+            if grep -qxF "$NAME" <<< "$HAVE" && [ "$REL_PKGNAME" != "$PKG" ]; then
+              echo "The release APK has package ${REL_PKGNAME:-unverified}, not $PKG: rebuilding $NAME."
             fi
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -904,7 +910,9 @@ jobs:
           if [ "$SIGNATURE" = "original" ]; then PATCHED="out/unsigned.apk"; fi
 
           # Second bundle: "Update notifier" (updater/), told its own file name and the repo to check
-          MORPHE_SEL=(-d "GmsCore support" -d "Custom branding")
+          # No MicroG: the package name must stay the stock one. Morphe 2.8.0 renamed "GmsCore support"
+          # to "MicroG support" (enabled by default), so both names are disabled.
+          MORPHE_SEL=(-d "GmsCore support" -d "MicroG support" -d "Custom branding")
           if [ "$PLAY_STORE_UPDATES" = "off" ]; then
             # Version code -> 2147483647: Play Store never offers the stock app as an update.
             # The patch hooks the app's own version code reads, so the app still sees the real one.
@@ -968,7 +976,15 @@ jobs:
               || { echo "::error::The update notifier provider is missing from the manifest"; exit 1; }
             grep -q 'app.kingd2n.extension.defaults.DefaultsProvider' <<< "$MANIFEST" \
               || echo "::warning::The default-settings provider is missing from the manifest"
-            VERSION_CODE=$("$AAPT2" dump badging "$OUT" 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+            BADGING=$("$AAPT2" dump badging "$OUT" 2>/dev/null || true)
+            # A changed package name (MicroG patch slipped in) needs MicroG and breaks the mount module
+            PATCHED_PKG=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n1)
+            echo "Package: $PATCHED_PKG"
+            if [ "$PATCHED_PKG" != "$PKG" ]; then
+              echo "::error::The patched APK has package $PATCHED_PKG instead of $PKG (MicroG patch applied?)"; exit 1
+            fi
+            echo "$PATCHED_PKG" > "out/$TAG_PREFIX.pkgname"
+            VERSION_CODE=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$BADGING" | head -n1)
             echo "Version code: $VERSION_CODE"
             if [ "$PLAY_STORE_UPDATES" = "off" ] && [ "$VERSION_CODE" != "2147483647" ]; then
               echo "::error::Version code is $VERSION_CODE, Play Store would still offer updates"; exit 1
@@ -1153,7 +1169,7 @@ jobs:
             echo
             echo "Settings entry: **$SETTINGS_TITLE**"
             echo
-            echo "Root builds without MicroG. \`GmsCore support\` and \`Custom branding\` are disabled, so the package name, icon and app name stay original."
+            echo "Root builds without MicroG. \`MicroG support\` (formerly \`GmsCore support\`) and \`Custom branding\` are disabled, so the package name, icon and app name stay original."
             if [ "${SIGNATURE}" = "original" ]; then
               echo "The APKs carry the original Google signature, so your account stays signed in across updates."
             else
@@ -1210,11 +1226,12 @@ jobs:
             ver=$(sed -E 's/^YouTube(-Music)?-(.+)-Morphe-.*/\2/' <<< "$asset")
             pv=$(sed -E 's/.*-Morphe-(.+)-ROOT\.apk$/\1/' <<< "$asset")
             # Update notifier of this APK: built or reused this run, else the one recorded for the carried over APK
-            upd=""; sig=""; play=""
+            upd=""; sig=""; play=""; pkgname=""
             if [ -f "$id.updater" ]; then
               upd=$(cat "$id.updater")
               sig=$(cat "$id.signature" 2>/dev/null || true)
               play=$(cat "$id.playstore" 2>/dev/null || true)
+              pkgname=$(cat "$id.pkgname" 2>/dev/null || true)
             elif [ -f ../prev/update.json ]; then
               upd=$(jq -r --arg pkg "$pkg" --arg asset "$asset" \
                 'if .apps[$pkg].asset == $asset then .apps[$pkg].updater // "" else "" end' ../prev/update.json)
@@ -1222,11 +1239,13 @@ jobs:
                 'if .apps[$pkg].asset == $asset then .apps[$pkg].signature // "" else "" end' ../prev/update.json)
               play=$(jq -r --arg pkg "$pkg" --arg asset "$asset" \
                 'if .apps[$pkg].asset == $asset then .apps[$pkg].play_store_updates // "" else "" end' ../prev/update.json)
+              pkgname=$(jq -r --arg pkg "$pkg" --arg asset "$asset" \
+                'if .apps[$pkg].asset == $asset then .apps[$pkg].package_name // "" else "" end' ../prev/update.json)
             fi
             JSON=$(jq --arg pkg "$pkg" --arg app "$app" --arg ver "$ver" --arg pv "$pv" --arg asset "$asset" \
               --arg dl "https://github.com/$RELEASE_REPO/releases/download/$TAG/$asset" \
-              --arg sha "$(sha256sum "$f" | cut -d' ' -f1)" --arg upd "$upd" --arg sig "$sig" --arg play "$play" \
-              '.apps[$pkg] = {name: $app, version: $ver, patches: $pv, asset: $asset, url: $dl, sha256: $sha, updater: $upd, signature: $sig, play_store_updates: $play}' \
+              --arg sha "$(sha256sum "$f" | cut -d' ' -f1)" --arg upd "$upd" --arg sig "$sig" --arg play "$play" --arg pkgname "$pkgname" \
+              '.apps[$pkg] = {name: $app, version: $ver, patches: $pv, asset: $asset, url: $dl, sha256: $sha, updater: $upd, signature: $sig, play_store_updates: $play, package_name: $pkgname}' \
               <<< "$JSON")
           done
           echo "$JSON" > update.json
