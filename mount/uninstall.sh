@@ -6,5 +6,8 @@
 # Aplikasi stok YouTube / YouTube Music tetap terpasang seperti biasa.
 MODDIR=${0%/*}
 . "$MODDIR/mountlib.sh"
+. "$MODDIR/detachlib.sh"
 unmount_all
+# Kembalikan YouTube & YouTube Music ke Play Store.
+reattach_apps "$MODDIR"
 rm -rf "$MORPHE_DIR"

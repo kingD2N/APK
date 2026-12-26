@@ -1082,6 +1082,26 @@ jobs:
           STAGE="$RUNNER_TEMP/morphemount"
           rm -rf "$STAGE"; mkdir -p "$STAGE/apks" "$STAGE/stock"
           cp -R repo/mount/. "$STAGE/"
+
+          # zygisk-detach (j-hc, Apache-2.0): sembunyikan YouTube & YouTube Music dari Play Store.
+          # Biner resmi tanpa diubah; customize.sh memakainya bila zygisk-detach belum terpasang sendiri.
+          ZD="$RUNNER_TEMP/zygisk-detach"; rm -rf "$ZD"; mkdir -p "$ZD"
+          if gh release download -R j-hc/zygisk-detach -p 'zygisk-detach-*.zip' -D "$ZD" --clobber \
+             && unzip -q -o "$ZD"/zygisk-detach-*.zip 'zygisk/arm64-v8a.so' 'zygisk/armeabi-v7a.so' \
+                  'bin/arm64/detach' 'bin/arm64/ksu_profile' -d "$ZD/x"; then
+            ZD_VER=$(gh release view -R j-hc/zygisk-detach --json tagName --jq .tagName 2>/dev/null || echo latest)
+            mkdir -p "$STAGE/detach/zygisk" "$STAGE/detach/bin"
+            cp "$ZD"/x/zygisk/*.so "$STAGE/detach/zygisk/"
+            cp "$ZD"/x/bin/arm64/detach "$ZD"/x/bin/arm64/ksu_profile "$STAGE/detach/bin/"
+            curl -fsSL https://raw.githubusercontent.com/j-hc/zygisk-detach/master/LICENSE -o "$STAGE/detach/LICENSE" \
+              || echo "::warning::zygisk-detach LICENSE not downloaded"
+            printf '%s\n' "zygisk-detach $ZD_VER by j-hc - https://github.com/j-hc/zygisk-detach" \
+              "Apache License 2.0 (see zygisk-detach-LICENSE). Unmodified release binaries:" \
+              "zygisk/arm64-v8a.so, zygisk/armeabi-v7a.so, bin/detach, bin/ksu_profile." > "$STAGE/detach/NOTICE.txt"
+            echo "zygisk-detach $ZD_VER bundled"
+          else
+            echo "::warning::zygisk-detach not downloaded: the module can't hide the apps from Play Store"
+          fi
           # APK dimasukkan dengan nama paketnya, supaya modul tahu memetakannya ke mana.
           add_app() { # <glob> <id> <paket>
             local f
@@ -1117,6 +1137,7 @@ jobs:
             [ -n "$YT" ] && echo "- YouTube $YT"
             [ -n "$YTM" ] && echo "- YouTube Music $YTM"
             echo "- Stok resmi versi yang sama ikut di dalam modul dan dipasang otomatis bila perlu"
+            echo "- Disembunyikan dari Play Store (zygisk-detach, butuh Zygisk): tidak ada \"Update tersedia\""
             echo
             echo "https://github.com/$RELEASE_REPO/releases/latest"
           } > out/module-changelog.md
@@ -1181,6 +1202,7 @@ jobs:
             echo
             echo "- The zip carries both Morphe APKs **and** the official stock APKs of the same versions. If your YouTube / YouTube Music is missing, another version (e.g. updated by Play Store) or a Play Store split install, the module installs the matching stock itself (data and login stay), then mounts the Morphe APK over it. This is checked again at every boot and with the module's **Action** button."
             echo "- The stock apps stay installed normally, so their Google signature is what the system records: login works without MicroG and **no signature verification has to be disabled** (no CorePatch / Patch Inti N)."
+            echo "- Play Store: the module hides both apps from Play Store with [zygisk-detach](https://github.com/j-hc/zygisk-detach), so it shows no update for them. Needs Zygisk: Magisk with Zygisk on, or KernelSU with a Zygisk module (ZygiskNext / ReZygisk / NeoZygisk). Reboot after flashing."
             echo "- Updates: KernelSU / Magisk shows a module update when a new release is out. Log: \`/data/adb/morphe/mount.log\`."
             echo
             echo "_Alternatively_, install an APK directly over the stock app — that still needs signature verification off (CorePatch or similar)."
