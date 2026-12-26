@@ -1,9 +1,12 @@
 package app.kingd2n.patches.updater
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.patch.stringOption
@@ -11,6 +14,45 @@ import app.morphe.patcher.util.returnEarly
 
 private const val EXTENSION_CLASS = "Lapp/kingd2n/extension/updater/UpdateChecker;"
 private const val PROVIDER_CLASS = "app.kingd2n.extension.updater.UpdateProvider"
+
+/** Called at the start of the app's Application.onCreate (works when the APK is root-mounted). */
+private const val APPLICATION_HOOK = "$EXTENSION_CLASS->onApplicationCreate(Landroid/content/Context;)V"
+
+/**
+ * Adds a call to [call] at the start of the onCreate of the Application class named in the manifest,
+ * or of the first superclass in the app that declares one.
+ *
+ * Needed for root mounts: the APK is mounted over the stock one, so the system only knows the stock
+ * manifest and never creates the content provider this patch adds.
+ *
+ * @return Whether the hook was added.
+ */
+private fun hookApplicationOnCreate(applicationName: String?, call: String): Boolean {
+    if (applicationName.isNullOrEmpty()) return false
+    var type: String? = "L" + applicationName.replace('.', '/') + ";"
+    while (type != null) {
+        val classDef = classDefByOrNull(type) ?: return false
+        val declares = classDef.methods.any {
+            it.name == "onCreate" && it.parameterTypes.isEmpty() && it.returnType == "V" && it.implementation != null
+        }
+        if (declares) {
+            mutableClassDefBy(classDef).methods.first {
+                it.name == "onCreate" && it.parameterTypes.isEmpty() && it.returnType == "V"
+            }.addInstruction(0, "invoke-static { p0 }, $call")
+            return true
+        }
+        type = classDef.superclass
+    }
+    return false
+}
+
+/** Fully qualified Application class name from the manifest value (".App", "App" or "a.b.App"). */
+private fun qualifiedName(packageName: String, name: String?): String? = when {
+    name.isNullOrEmpty() -> null
+    name.startsWith(".") -> packageName + name
+    !name.contains('.') -> "$packageName.$name"
+    else -> name
+}
 
 private val REPOSITORY_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -73,6 +115,13 @@ val updateNotifierPatch = patch(
                 ?: throw PatchException("The manifest has no package name")
             val application = manifest.elements("application").firstOrNull()
                 ?: throw PatchException("The manifest has no application element")
+
+            // Root mount: the provider below is unknown to the system, the Application hook starts the checker.
+            val applicationName = qualifiedName(packageName, application.attribute("android:name"))
+            if (!hookApplicationOnCreate(applicationName, APPLICATION_HOOK)) {
+                println("WARNING: Update notifier: no Application.onCreate to hook ($applicationName), " +
+                    "the notifier only runs when the APK is installed, not root-mounted")
+            }
 
             val authority = "$packageName.kingd2n.updater"
             val existing = application.elements("provider").firstOrNull {

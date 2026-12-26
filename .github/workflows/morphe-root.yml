@@ -154,6 +154,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       rev: ${{ steps.mpp.outputs.rev }}
+      module_rev: ${{ steps.mpp.outputs.module_rev }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -184,18 +185,20 @@ jobs:
           UPD=$(find updater/patches/build/libs -maxdepth 1 -name 'patches-*.mpp' | head -n1)
           [ -n "$UPD" ] || { echo "::error::updater patches-*.mpp not built"; exit 1; }
           cp "$UPD" dist/kingd2n-updater.mpp
-          unzip -l dist/kingd2n-updater.mpp | grep -q 'extensions/updater.mpe' \
+          grep -q 'extensions/updater.mpe' <<< "$(unzip -l dist/kingd2n-updater.mpp)" \
             || { echo "::error::The updater bundle has no extensions/updater.mpe"; exit 1; }
 
           DEF=$(find defaults/patches/build/libs -maxdepth 1 -name 'patches-*.mpp' | head -n1)
           [ -n "$DEF" ] || { echo "::error::defaults patches-*.mpp not built"; exit 1; }
           cp "$DEF" dist/kingd2n-defaults.mpp
-          unzip -l dist/kingd2n-defaults.mpp | grep -q 'extensions/defaults.mpe' \
+          grep -q 'extensions/defaults.mpe' <<< "$(unzip -l dist/kingd2n-defaults.mpp)" \
             || { echo "::error::The defaults bundle has no extensions/defaults.mpe"; exit 1; }
 
           # Tree hash of updater/ + defaults/: a release built with other ones is rebuilt, even if
           # the app and patch versions match.
           echo "rev=$(git rev-parse HEAD:updater)-$(git rev-parse HEAD:defaults)" >> "$GITHUB_OUTPUT"
+          # Tree hash of mount/: a change in the module makes a new release even when no APK is rebuilt
+          echo "module_rev=$(git rev-parse HEAD:mount)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the bundles
         uses: actions/upload-artifact@v7
@@ -960,9 +963,10 @@ jobs:
           python3 -I bins/test_zip.py "$OUT" || { echo "::error::Patched APK is corrupted"; exit 1; }
           AAPT2=$(find "${ANDROID_HOME:-/nonexistent}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n1 || true)
           if [ -n "$AAPT2" ]; then
-            "$AAPT2" dump xmltree --file AndroidManifest.xml "$OUT" | grep -q 'app.kingd2n.extension.updater.UpdateProvider' \
+            MANIFEST=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$OUT")
+            grep -q 'app.kingd2n.extension.updater.UpdateProvider' <<< "$MANIFEST" \
               || { echo "::error::The update notifier provider is missing from the manifest"; exit 1; }
-            "$AAPT2" dump xmltree --file AndroidManifest.xml "$OUT" | grep -q 'app.kingd2n.extension.defaults.DefaultsProvider' \
+            grep -q 'app.kingd2n.extension.defaults.DefaultsProvider' <<< "$MANIFEST" \
               || echo "::warning::The default-settings provider is missing from the manifest"
             VERSION_CODE=$("$AAPT2" dump badging "$OUT" 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
             echo "Version code: $VERSION_CODE"
@@ -994,6 +998,23 @@ jobs:
           echo "$PLAY_STORE_UPDATES" > "out/$TAG_PREFIX.playstore"
           rm -f out/result.json
 
+      - name: Keep the stock ${{ matrix.app }} APK for the mount module
+        run: |
+          set -euo pipefail
+          # MorpheMount installs this exact Google-signed stock APK when the installed version differs
+          # (Play Store update) or is a split install, then mounts the Morphe APK over it.
+          # Not .apk, so the release never uploads it on its own.
+          STOCK="${{ steps.apk.outputs.file }}"
+          [ -f "$STOCK" ] || { echo "::warning::No stock APK to keep for the mount module"; exit 0; }
+          AAPT2=$(find "${ANDROID_HOME:-/nonexistent}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n1 || true)
+          [ -n "$AAPT2" ] || { echo "::warning::aapt2 not found, the module gets no stock APK"; exit 0; }
+          CODE=$("$AAPT2" dump badging "$STOCK" 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          [ -n "$CODE" ] || { echo "::warning::Stock versionCode unknown, the module gets no stock APK"; exit 0; }
+          mkdir -p out
+          cp -f "$STOCK" "out/$TAG_PREFIX.stock"
+          echo "$CODE" > "out/$TAG_PREFIX.stockcode"
+          echo "Stock $APP for the module: versionCode $CODE, $(du -h "$STOCK" | cut -f1)"
+
       - name: Upload ${{ matrix.app }}
         uses: actions/upload-artifact@v7
         with:
@@ -1009,6 +1030,7 @@ jobs:
       CLI_TAG: ${{ needs.plan.outputs.cli_tag }}
       PATCH_TAG: ${{ needs.plan.outputs.patch_tag }}
       UPDATER_REV: ${{ needs.updater.outputs.rev }}
+      MODULE_REV: ${{ needs.updater.outputs.module_rev }}
     steps:
       - name: Collect builds
         uses: actions/download-artifact@v8
@@ -1038,16 +1060,52 @@ jobs:
       - name: Build the all-in-one mount module (MorpheMount.zip)
         run: |
           set -euo pipefail
-          # Modul KSU-Next/Magisk: kedua APK Morphe ikut di dalam zip dan di-mount di atas aplikasi
-          # stok. Sekali flash, langsung aktif (bila aplikasi stok sudah terpasang). Tanpa CorePatch.
+          # Modul KSU-Next/Magisk: kedua APK Morphe + APK stok resmi versi yang sama ada di dalam zip.
+          # Sekali flash: modul memasang stok yang cocok bila perlu (versi beda / split / belum ada),
+          # lalu me-mount APK Morphe di atasnya. Tanpa CorePatch, tanpa MicroG.
           STAGE="$RUNNER_TEMP/morphemount"
-          rm -rf "$STAGE"; mkdir -p "$STAGE/apks"
-          cp repo/mount/module.prop repo/mount/customize.sh repo/mount/service.sh \
-             repo/mount/action.sh repo/mount/mountlib.sh "$STAGE/"
+          rm -rf "$STAGE"; mkdir -p "$STAGE/apks" "$STAGE/stock"
+          cp -R repo/mount/. "$STAGE/"
           # APK dimasukkan dengan nama paketnya, supaya modul tahu memetakannya ke mana.
-          for f in out/YouTube-Music-*.apk; do [ -f "$f" ] && cp "$f" "$STAGE/apks/com.google.android.apps.youtube.music.apk"; done
-          for f in out/YouTube-[0-9]*.apk; do [ -f "$f" ] && cp "$f" "$STAGE/apks/com.google.android.youtube.apk"; done
-          echo "APK dalam modul:"; ls -la "$STAGE/apks"
+          add_app() { # <glob> <id> <paket>
+            local f
+            f=$(compgen -G "out/$1" | head -n1 || true)
+            [ -n "$f" ] || { echo "::warning::No $3 APK for the module"; return 0; }
+            cp "$f" "$STAGE/apks/$3.apk"
+            if [ -f "out/$2.stock" ] && [ -f "out/$2.stockcode" ]; then
+              cp "out/$2.stock" "$STAGE/stock/$3.apk"
+              cp "out/$2.stockcode" "$STAGE/apks/$3.versioncode"
+            else
+              echo "::warning::No stock APK for $3 (carried over): the module needs that stock version installed"
+            fi
+          }
+          add_app 'YouTube-[0-9]*.apk' youtube com.google.android.youtube
+          add_app 'YouTube-Music-*.apk' music com.google.android.apps.youtube.music
+
+          # Versi modul ikut rilis, supaya KernelSU/Magisk memberi tahu bila ada modul baru (updateJson).
+          YT=$(compgen -G 'out/YouTube-[0-9]*.apk' | head -n1 | sed -E 's#^out/YouTube-(.+)-Morphe-.*#\1#' || true)
+          YTM=$(compgen -G 'out/YouTube-Music-*.apk' | head -n1 | sed -E 's#^out/YouTube-Music-(.+)-Morphe-.*#\1#' || true)
+          MVER="Morphe ${PATCH_TAG}${YT:+ · YT $YT}${YTM:+ · YTM $YTM}"
+          MCODE=$(date -u +%y%j%H%M)   # 9 digit, naik tiap rilis
+          sed -i -e "s/^version=.*/version=$MVER/" -e "s/^versionCode=.*/versionCode=$MCODE/" \
+            -e "s#^updateJson=.*#updateJson=https://github.com/$RELEASE_REPO/releases/latest/download/module.json#" \
+            "$STAGE/module.prop"
+          cat "$STAGE/module.prop"
+          jq -n --arg v "$MVER" --argjson c "$MCODE" \
+            --arg zip "https://github.com/$RELEASE_REPO/releases/latest/download/MorpheMount.zip" \
+            --arg log "https://github.com/$RELEASE_REPO/releases/latest/download/module-changelog.md" \
+            '{version: $v, versionCode: $c, zipUrl: $zip, changelog: $log}' > out/module.json
+          {
+            echo "## $MVER"
+            echo
+            [ -n "$YT" ] && echo "- YouTube $YT"
+            [ -n "$YTM" ] && echo "- YouTube Music $YTM"
+            echo "- Stok resmi versi yang sama ikut di dalam modul dan dipasang otomatis bila perlu"
+            echo
+            echo "https://github.com/$RELEASE_REPO/releases/latest"
+          } > out/module-changelog.md
+
+          echo "Isi modul:"; find "$STAGE" -type f | sed "s#$STAGE/##" | sort
           ( cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/out/MorpheMount.zip" . -x '*.git*' )
           ls -la out/MorpheMount.zip
 
@@ -1057,9 +1115,16 @@ jobs:
           mkdir -p out && cd out
           ls -la
 
+          # Module of the latest release: a changed mount/ makes a new release even if no APK was rebuilt
+          mkdir -p ../prev
+          gh release download -R "$RELEASE_REPO" -p update.json -D ../prev --clobber 2>/dev/null || true
+          PREV_MODULE=$(jq -r '.module // empty' ../prev/update.json 2>/dev/null || true)
           if ! compgen -G './*.status' >/dev/null || ! grep -qx built ./*.status; then
-            echo "Nothing new was built, no release needed."
-            exit 0
+            if [ "$PREV_MODULE" = "$MODULE_REV" ]; then
+              echo "Nothing new was built, no release needed."
+              exit 0
+            fi
+            echo "No APK rebuilt, but the mount module changed (${PREV_MODULE:-none} -> $MODULE_REV): new release."
           fi
 
           # An app that wasn't built this run (not selected, or its build failed)
@@ -1071,9 +1136,7 @@ jobs:
                 || echo "No previous $pat to carry over"
             fi
           done
-          # The update.json of the latest release tells which update notifier a carried over APK has
-          mkdir -p ../prev
-          gh release download -R "$RELEASE_REPO" -p update.json -D ../prev --clobber 2>/dev/null || true
+          # ../prev/update.json (downloaded above) tells which update notifier a carried over APK has
 
           # Version incl. a build suffix: YouTube-21.49.127-SECONDARY-Morphe-... -> 21.49.127-SECONDARY
           YT=$(compgen -G 'YouTube-[0-9]*.apk' | head -n1 | sed -E 's/^YouTube-(.+)-Morphe-.*/\1/' || true)
@@ -1098,11 +1161,11 @@ jobs:
             fi
             echo
             echo "### Installing"
-            echo "**Recommended — \`MorpheMount.zip\` (all-in-one, no CorePatch).** One module with both APKs inside."
-            echo "1. Install the **stock** YouTube / YouTube Music from the Play Store (same versions as this release), and turn off their Play Store auto-update."
-            echo "2. Flash \`MorpheMount.zip\` once in KernelSU-Next (or Magisk). It copies both APKs to \`/data/adb/morphe/\` and mounts them right away."
+            echo "**Recommended — \`MorpheMount.zip\` (all-in-one, no CorePatch).** Flash it once in KernelSU-Next (or Magisk)."
             echo
-            echo "The stock apps are installed normally, so their Google signature is what the system records — login works without MicroG and **no signature/digest verification has to be disabled** (no CorePatch / Patch Inti N). Updating: flash the newer zip, then tap the module's **Action** button in KernelSU."
+            echo "- The zip carries both Morphe APKs **and** the official stock APKs of the same versions. If your YouTube / YouTube Music is missing, another version (e.g. updated by Play Store) or a Play Store split install, the module installs the matching stock itself (data and login stay), then mounts the Morphe APK over it. This is checked again at every boot and with the module's **Action** button."
+            echo "- The stock apps stay installed normally, so their Google signature is what the system records: login works without MicroG and **no signature verification has to be disabled** (no CorePatch / Patch Inti N)."
+            echo "- Updates: KernelSU / Magisk shows a module update when a new release is out. Log: \`/data/adb/morphe/mount.log\`."
             echo
             echo "_Alternatively_, install an APK directly over the stock app — that still needs signature verification off (CorePatch or similar)."
             echo
@@ -1135,8 +1198,8 @@ jobs:
           # https://github.com/<repo>/releases/latest/download/update.json (no API rate limit)
           URL="https://github.com/$RELEASE_REPO/releases/tag/$TAG"
           JSON=$(jq -n --arg tag "$TAG" --arg title "$TITLE" --arg url "$URL" \
-            --arg patches "$PATCH_TAG" --arg cli "$CLI_TAG" \
-            '{tag: $tag, title: $title, url: $url, patches: $patches, cli: $cli, apps: {}}')
+            --arg patches "$PATCH_TAG" --arg cli "$CLI_TAG" --arg module "$MODULE_REV" \
+            '{tag: $tag, title: $title, url: $url, patches: $patches, cli: $cli, module: $module, apps: {}}')
           for f in ./*.apk; do
             asset="${f#./}"
             case "$asset" in
@@ -1172,6 +1235,8 @@ jobs:
           RELEASE_FILES=(update.json)
           for f in ./*.apk; do [ -f "$f" ] && RELEASE_FILES+=("$f"); done
           [ -f ./MorpheMount.zip ] && RELEASE_FILES+=(./MorpheMount.zip)
+          [ -f ./module.json ] && RELEASE_FILES+=(./module.json)
+          [ -f ./module-changelog.md ] && RELEASE_FILES+=(./module-changelog.md)
 
           gh release delete "$TAG" -R "$RELEASE_REPO" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" -R "$RELEASE_REPO" --latest \

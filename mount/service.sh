@@ -2,14 +2,17 @@
 # SPDX-FileCopyrightText: 2026 kingD2N
 # SPDX-License-Identifier: Apache-2.0
 #
-# Dijalankan otomatis tiap boot (late_start service). Menunggu sistem siap lalu
-# mount semua APK Morphe di /data/adb/morphe di atas aplikasi stoknya.
+# Dijalankan otomatis tiap boot (late_start service). Menunggu sistem siap, memasang
+# stok versi yang cocok bila perlu, lalu mount APK Morphe di atasnya.
 MODDIR=${0%/*}
 . "$MODDIR/mountlib.sh"
 
-# Tunggu boot selesai (maks ~120 dtk) supaya pm & paket sudah siap.
+# Tunggu boot selesai dan package manager siap (maks ~3 menit).
 i=0
-while [ "$(getprop sys.boot_completed)" != 1 ] && [ "$i" -lt 60 ]; do
+while [ "$i" -lt 90 ]; do
+  if [ "$(getprop sys.boot_completed)" = 1 ] && pm path android >/dev/null 2>&1; then
+    break
+  fi
   sleep 2
   i=$((i + 1))
 done

@@ -14,14 +14,16 @@ Grab the APKs from [Releases](../../releases/latest).
 
 ## Installing
 
-**Recommended — `MorpheMount.zip` (all-in-one, no CorePatch).** One KernelSU-Next/Magisk module that already contains both patched APKs and mounts them over the stock apps. The stock apps are installed normally, so their Google signature is what the system records — login works without MicroG and **no signature or digest verification has to be disabled** (no CorePatch / Patch Inti N).
+**Recommended — `MorpheMount.zip` (all-in-one, no CorePatch).** One KernelSU-Next/Magisk module that contains both patched APKs **and** the official stock APKs of the same versions, and mounts the patched ones over the stock apps. The stock apps are installed normally, so their Google signature is what the system records — login works without MicroG and **no signature or digest verification has to be disabled** (no CorePatch / Patch Inti N).
 
-1. Install the **stock** YouTube / YouTube Music from the Play Store (same versions as this release), and turn off their Play Store auto-update.
-2. Flash `MorpheMount.zip` once in KernelSU-Next (or Magisk). The module copies both APKs to `/data/adb/morphe/` and mounts them right away — no reboot needed if the stock apps were already installed.
+Flash `MorpheMount.zip` once in KernelSU-Next (or Magisk). Nothing to install first:
 
-Updating: flash the newer `MorpheMount.zip`, then tap the module's **Action** button in KernelSU (or reboot). Mount log: `/data/adb/morphe/mount.log`.
+- A mount only works over the exact same stock version. If YouTube / YouTube Music is missing, another version (Play Store updates it to its newest) or a Play Store split install, the module installs the matching stock APK itself, keeping data and login, then mounts the Morphe APK over it.
+- This check runs again at every boot and with the module's **Action** button, so a Play Store update is undone by itself. On Android 14+ the stock is installed with update ownership, so Play Store asks before updating it.
+- The update notifier and the default settings start from the app's `Application.onCreate` as well, because a mounted APK's own manifest entries (content providers) are unknown to the system.
+- KernelSU / Magisk show a module update when a new release is out (`updateJson`). Mount log: `/data/adb/morphe/mount.log`. Removing the module unmounts and deletes `/data/adb/morphe`; the stock apps stay.
 
-The module scripts are in [`mount/`](mount); the release job bundles both APKs into `MorpheMount.zip`.
+The module scripts are in [`mount/`](mount); the release job bundles the patched and stock APKs into `MorpheMount.zip`.
 
 **Alternative — install the APK directly.** Possible, but the patched APK carries Google's signature over modified contents, so the device must have signature/digest verification off (CorePatch or similar) to accept it.
 

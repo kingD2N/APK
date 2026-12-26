@@ -87,6 +87,19 @@ public final class UpdateChecker {
         return "";
     }
 
+    /**
+     * Called by the patch at the start of the app's Application.onCreate. This is what starts the
+     * checker when the APK is root-mounted over the stock app, as the system then never creates
+     * {@link UpdateProvider} (it only knows the stock manifest). When both run, the second call does nothing.
+     */
+    public static void onApplicationCreate(Context context) {
+        try {
+            install(context);
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to start the update checker", t);
+        }
+    }
+
     static synchronized void install(Context context) {
         if (installed) return;
 

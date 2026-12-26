@@ -47,7 +47,26 @@ public final class MorpheDefaults {
         return "";
     }
 
-    static void schedule(Context context) {
+    private static boolean scheduled;
+
+    /**
+     * Dipanggil patch di awal Application.onCreate milik app. Inilah yang menjalankan defaults saat
+     * APK di-mount root di atas aplikasi stok: sistem hanya mengenal manifest stok, jadi
+     * {@link DefaultsProvider} tidak pernah dibuat. Bila keduanya jalan, panggilan kedua diabaikan.
+     */
+    public static void onApplicationCreate(Context context) {
+        try {
+            schedule(context);
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to schedule default settings", t);
+        }
+    }
+
+    static synchronized void schedule(Context context) {
+        if (scheduled) {
+            return;
+        }
+        scheduled = true;
         final Context app = context.getApplicationContext() != null
                 ? context.getApplicationContext() : context;
 

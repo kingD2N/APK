@@ -1,15 +1,54 @@
 package app.kingd2n.patches.defaults
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.util.returnEarly
 
 private const val EXTENSION_CLASS = "Lapp/kingd2n/extension/defaults/MorpheDefaults;"
 private const val PROVIDER_CLASS = "app.kingd2n.extension.defaults.DefaultsProvider"
+
+/** Dipanggil di awal Application.onCreate milik app (jalan juga saat APK di-mount root). */
+private const val APPLICATION_HOOK = "$EXTENSION_CLASS->onApplicationCreate(Landroid/content/Context;)V"
+
+/**
+ * Menyisipkan panggilan [call] di awal onCreate kelas Application dari manifest, atau superclass
+ * pertama di dalam app yang mendeklarasikannya.
+ *
+ * Perlu untuk mount root: APK di-mount di atas stok, jadi sistem hanya mengenal manifest stok dan
+ * tidak pernah membuat content provider yang ditambahkan patch ini.
+ */
+private fun hookApplicationOnCreate(applicationName: String?, call: String): Boolean {
+    if (applicationName.isNullOrEmpty()) return false
+    var type: String? = "L" + applicationName.replace('.', '/') + ";"
+    while (type != null) {
+        val classDef = classDefByOrNull(type) ?: return false
+        val declares = classDef.methods.any {
+            it.name == "onCreate" && it.parameterTypes.isEmpty() && it.returnType == "V" && it.implementation != null
+        }
+        if (declares) {
+            mutableClassDefBy(classDef).methods.first {
+                it.name == "onCreate" && it.parameterTypes.isEmpty() && it.returnType == "V"
+            }.addInstruction(0, "invoke-static { p0 }, $call")
+            return true
+        }
+        type = classDef.superclass
+    }
+    return false
+}
+
+private fun qualifiedName(packageName: String, name: String?): String? = when {
+    name.isNullOrEmpty() -> null
+    name.startsWith(".") -> packageName + name
+    !name.contains('.') -> "$packageName.$name"
+    else -> name
+}
 
 private const val PKG_YOUTUBE = "com.google.android.youtube"
 private const val PKG_YOUTUBE_MUSIC = "com.google.android.apps.youtube.music"
@@ -102,6 +141,13 @@ val ingresDefaultsPatch = patch(
                 ?: throw PatchException("The manifest has no package name")
             val application = manifest.elements("application").firstOrNull()
                 ?: throw PatchException("The manifest has no application element")
+
+            // Mount root: provider di bawah tidak dikenal sistem, hook Application yang menjalankan ekstensi.
+            val applicationName = qualifiedName(packageName, application.attribute("android:name"))
+            if (!hookApplicationOnCreate(applicationName, APPLICATION_HOOK)) {
+                println("WARNING: Ingres default settings: no Application.onCreate to hook ($applicationName), " +
+                    "the defaults only apply when the APK is installed, not root-mounted")
+            }
 
             val authority = "$packageName.kingd2n.defaults"
             val existing = application.elements("provider").firstOrNull {
