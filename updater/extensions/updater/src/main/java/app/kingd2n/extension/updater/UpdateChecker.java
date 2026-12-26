@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -118,6 +119,8 @@ public final class UpdateChecker {
         public void onActivityResumed(Activity activity) {
             resumedActivity = new WeakReference<>(activity);
             maybeCheck(activity.getApplicationContext());
+            // "Check for updates" in the Morphe settings
+            SettingsEntry.onActivityResumed(activity, mainHandler);
         }
 
         @Override
@@ -190,16 +193,24 @@ public final class UpdateChecker {
         }
     }
 
-    private static Update findUpdate(Context context) throws Exception {
-        final String repository = getRepository();
+    /**
+     * The installed build, as the releases name it.
+     */
+    static Releases.Installed installedBuild(Context context) {
         final String packageName = context.getPackageName();
-
         String versionName = null;
         try {
             versionName = context.getPackageManager().getPackageInfo(packageName, 0).versionName;
         } catch (PackageManager.NameNotFoundException ignored) {
         }
-        Releases.Installed installed = Releases.Installed.of(getReleaseAsset(), packageName, versionName);
+        return Releases.Installed.of(getReleaseAsset(), packageName, versionName);
+    }
+
+    private static Update findUpdate(Context context) throws Exception {
+        final String repository = getRepository();
+        final String packageName = context.getPackageName();
+
+        Releases.Installed installed = installedBuild(context);
         if (installed.version == null) return null;
 
         Releases.Build latest;
@@ -280,15 +291,81 @@ public final class UpdateChecker {
         }
     }
 
+    /**
+     * Checks right away, for the "Check for updates" entry in the settings. Unlike the automatic
+     * check it ignores the check interval and a skipped build, and also tells when there is no update.
+     *
+     * @param onDone Run on the main thread when the check is over, before any dialog.
+     */
+    static void checkNow(Activity activity, Runnable onDone) {
+        final Handler handler = mainHandler != null ? mainHandler : new Handler(Looper.getMainLooper());
+        final Texts texts = new Texts();
+        if (checking) {
+            Toast.makeText(activity, texts.alreadyChecking(), Toast.LENGTH_SHORT).show();
+            if (onDone != null) onDone.run();
+            return;
+        }
+        checking = true;
+        final Context app = activity.getApplicationContext();
+
+        new Thread(() -> {
+            Update update = null;
+            Throwable error = null;
+            try {
+                update = findUpdate(app);
+                lastCheck = SystemClock.elapsedRealtime();
+            } catch (Throwable t) {
+                error = t;
+                Log.i(TAG, "Update check failed: " + t);
+            } finally {
+                checking = false;
+            }
+            final Update found = update;
+            final Throwable failure = error;
+            handler.post(() -> {
+                try {
+                    if (onDone != null) onDone.run();
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (found != null) {
+                        prefs(app).edit().putString(KEY_DIALOG_ASSET, found.latest.asset)
+                                .putLong(KEY_DIALOG_TIME, System.currentTimeMillis()).apply();
+                        showDialog(activity, found);
+                    } else if (failure != null) {
+                        dialogBuilder(activity)
+                                .setTitle(texts.checkFailedTitle())
+                                .setMessage(texts.checkFailed(failure))
+                                .setPositiveButton(android.R.string.ok, null)
+                                .show();
+                    } else {
+                        String appName = String.valueOf(app.getApplicationInfo().loadLabel(app.getPackageManager()));
+                        dialogBuilder(activity)
+                                .setTitle(texts.upToDateTitle())
+                                .setMessage(texts.upToDate(appName, installedBuild(app), getRepository()))
+                                .setPositiveButton(android.R.string.ok, null)
+                                .setNeutralButton(texts.open(), (dialog, which) -> openUrl(activity,
+                                        "https://github.com/" + getRepository() + "/releases/latest"))
+                                .show();
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "Failed to show the check result", t);
+                }
+            });
+        }, "kingD2N-update-check").start();
+    }
+
+    private static AlertDialog.Builder dialogBuilder(Activity activity) {
+        final boolean night = (activity.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        return new AlertDialog.Builder(activity, night
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert);
+    }
+
     private static void showDialog(Activity activity, Update update) {
         final Context app = activity.getApplicationContext();
         final Texts texts = new Texts();
-        final boolean night = (activity.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
 
-        new AlertDialog.Builder(activity, night
-                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
-                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+        dialogBuilder(activity)
                 .setTitle(texts.dialogTitle())
                 .setMessage(texts.dialogMessage(update, getRepository()))
                 .setPositiveButton(texts.open(), (dialog, which) -> {
@@ -375,7 +452,7 @@ public final class UpdateChecker {
     /**
      * Indonesian if the app language is Indonesian, otherwise English.
      */
-    private static final class Texts {
+    static final class Texts {
         private final boolean id;
 
         Texts() {
@@ -417,6 +494,45 @@ public final class UpdateChecker {
 
         String notificationTitle(Update u) {
             return id ? "Pembaruan " + u.appName + " tersedia" : u.appName + " update available";
+        }
+
+        String settingsTitle() {
+            return id ? "Cek pembaruan" : "Check for updates";
+        }
+
+        String settingsSummary(Releases.Installed installed, String repository) {
+            return id
+                    ? "Terpasang: " + installed.display() + "\nRilis: " + repository
+                    : "Installed: " + installed.display() + "\nReleases: " + repository;
+        }
+
+        String checking() {
+            return id ? "Memeriksa rilis terbaru…" : "Checking the latest release…";
+        }
+
+        String alreadyChecking() {
+            return id ? "Sedang memeriksa, tunggu sebentar" : "Already checking, please wait";
+        }
+
+        String upToDateTitle() {
+            return id ? "Sudah versi terbaru" : "Up to date";
+        }
+
+        String upToDate(String appName, Releases.Installed installed, String repository) {
+            return id
+                    ? appName + " " + installed.display() + " adalah build terbaru di " + repository + "."
+                    : appName + " " + installed.display() + " is the latest build on " + repository + ".";
+        }
+
+        String checkFailedTitle() {
+            return id ? "Gagal memeriksa" : "Check failed";
+        }
+
+        String checkFailed(Throwable error) {
+            String reason = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
+            return id
+                    ? "Rilis terbaru tidak bisa dibaca. Periksa koneksi internet lalu coba lagi.\n\n(" + reason + ")"
+                    : "The latest release could not be read. Check the internet connection and try again.\n\n(" + reason + ")";
         }
 
         String notificationText(Update u) {

@@ -1187,7 +1187,7 @@ jobs:
             echo
             echo "Native libs: ${STRIPLIBS:-all architectures}"
             echo
-            echo "Update notifier: when opened, the apps check the latest release of [$RELEASE_REPO](https://github.com/$RELEASE_REPO/releases/latest) and show a notice with a link to it when a newer build is out."
+            echo "Update notifier: when opened, the apps check the latest release of [$RELEASE_REPO](https://github.com/$RELEASE_REPO/releases/latest) and show a notice with a link to it when a newer build is out. To check by hand: Morphe settings → **Check for updates**."
             echo
             echo "Default settings: on the first run after a fresh install, kingD2N's Morphe settings are applied as the defaults (YouTube and YouTube Music each have their own set). Your own later changes are kept."
             if [ "$PLAY_STORE_UPDATES" = "off" ]; then

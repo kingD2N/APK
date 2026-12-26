@@ -47,6 +47,8 @@ Both apps check this repo for new builds by themselves. A few seconds after the 
 - **Later** leaves a notification and asks again the next day
 - **Skip this version** stays quiet until the build after it
 
+To check by hand: Morphe settings (in the app's Settings) → **Check for updates** at the top. It shows the installed build and checks the latest release right away; if there is no newer build it says so.
+
 Only a newer app version, or the same version with newer Morphe patches, counts as an update. The texts are in Indonesian when the app language is Indonesian.
 
 The check reads `update.json`, which every release carries (`https://github.com/kingD2N/APK/releases/latest/download/update.json`), so it doesn't touch the GitHub API rate limit.
