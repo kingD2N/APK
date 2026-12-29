@@ -36,7 +36,14 @@ public final class MorpheDefaults {
     private static final String KEY_DONE = "done";
     private static final String KEY_RESULT = "result";
     private static final String KEY_ATTEMPTS = "attempts";
+    private static final String MUSIC_PACKAGE = "com.google.android.apps.youtube.music";
+    private static final String SHARED_SETTINGS_CLASS = "app.morphe.extension.shared.settings.SharedYouTubeSettings";
+    private static final String MUSIC_SETTINGS_CLASS = "app.morphe.extension.music.settings.Settings";
+    private static final String BROKEN_CLIENT = "VISIONOS_1_02";
+    private static final String KEY_SPOOF_FIXED = "spoof_visionos_off";
     private static final int MAX_ATTEMPTS = 5;
+    private static final String KEY_RETRIED = "retried";
+    private static final String GAVE_UP = "gave up";
     private static final long DELAY_MS = 6000L;
 
     private MorpheDefaults() {
@@ -71,7 +78,16 @@ public final class MorpheDefaults {
                 ? context.getApplicationContext() : context;
 
         SharedPreferences marker = app.getSharedPreferences(MARKER_PREFS, Context.MODE_PRIVATE);
+        // Versi lama selalu gagal mengimpor (lihat applyNow) lalu menyerah: beri satu kesempatan lagi.
+        if (marker.getString(KEY_RESULT, "").startsWith(GAVE_UP) && !marker.getBoolean(KEY_RETRIED, false)) {
+            marker.edit().putBoolean(KEY_RETRIED, true).remove(KEY_DONE).remove(KEY_RESULT)
+                    .putInt(KEY_ATTEMPTS, 1).commit();
+        }
         if (marker.getBoolean(KEY_DONE, false)) {
+            // Pemasangan lama: setelan bawaannya sudah dipasang dulu, jadi hanya klien rusaknya yang dibetulkan.
+            if (MUSIC_PACKAGE.equals(app.getPackageName()) && !marker.getBoolean(KEY_SPOOF_FIXED, false)) {
+                new Handler(Looper.getMainLooper()).postDelayed(() -> turnOffBrokenSpoof(app, marker), DELAY_MS);
+            }
             return;
         }
 
@@ -107,7 +123,7 @@ public final class MorpheDefaults {
         }
         int attempts = marker.getInt(KEY_ATTEMPTS, 0);
         if (attempts >= MAX_ATTEMPTS) {
-            finish(marker, "gave up after " + attempts + " attempts");
+            finish(marker, GAVE_UP + " after " + attempts + " attempts");
             return;
         }
         marker.edit().putInt(KEY_ATTEMPTS, attempts + 1).commit();
@@ -123,9 +139,16 @@ public final class MorpheDefaults {
             // Jangan tandai selesai bila impor tidak benar-benar mengubah apa pun (setelan Morphe
             // belum dimuat): biar dicoba lagi di run berikutnya.
             String before = exportJson(setting, app);
+            // Bukan run pertama dan pengguna sudah mengubah setelannya sendiri: jangan ditimpa.
+            if (attempts > 0 && before != null && before.contains(":")) {
+                finish(marker, "kept the user's own settings");
+                return;
+            }
 
+            // Morphe meminta Activity (boleh null, hanya untuk dialog). Context aplikasi ditolak refleksi.
+            Object dialogContext = importFromJson.getParameterTypes()[0].isInstance(app) ? app : null;
             importFromJson.setAccessible(true);
-            importFromJson.invoke(null, app, settings);
+            importFromJson.invoke(null, dialogContext, settings);
 
             String after = exportJson(setting, app);
             if (before == null || after == null || !before.equals(after)) {
@@ -137,6 +160,31 @@ public final class MorpheDefaults {
             finish(marker, "Morphe settings class not in this app");
         } catch (Throwable failure) {
             Log.w(TAG, "Applying default settings failed", failure);
+        }
+    }
+
+    /**
+     * Since December 2026 YouTube cuts the streams of the visionOS client after about a minute. Earlier
+     * defaults selected that client. Mounted over the stock app the real Google Play services give a
+     * valid token, so spoofing is not needed: it is turned off once, only if that client is still
+     * selected. Takes effect on the next start of the app; a later choice of the user is kept.
+     */
+    private static void turnOffBrokenSpoof(Context app, SharedPreferences marker) {
+        try {
+            ClassLoader loader = app.getClassLoader();
+            Object spoof = Class.forName(SHARED_SETTINGS_CLASS, true, loader)
+                    .getField("SPOOF_VIDEO_STREAMS").get(null);
+            Object client = Class.forName(MUSIC_SETTINGS_CLASS, true, loader)
+                    .getField("SPOOF_VIDEO_STREAMS_CLIENT_TYPE").get(null);
+            Object selected = client.getClass().getMethod("get").invoke(client);
+            boolean broken = selected instanceof Enum && BROKEN_CLIENT.equals(((Enum<?>) selected).name());
+            if (broken && Boolean.TRUE.equals(spoof.getClass().getMethod("get").invoke(spoof))) {
+                spoof.getClass().getMethod("save", Object.class).invoke(spoof, false);
+                Log.i(TAG, "Spoof video streams turned off (visionOS client stops after a minute)");
+            }
+            marker.edit().putBoolean(KEY_SPOOF_FIXED, true).commit();
+        } catch (Throwable failure) {
+            Log.w(TAG, "Checking the spoof client failed", failure);
         }
     }
 

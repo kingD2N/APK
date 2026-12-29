@@ -39,6 +39,7 @@ Going back to the stock app needs an uninstall of the updates (or downgrade allo
 On the first run after a fresh install, kingD2N's exported Morphe settings are applied as the defaults — YouTube and YouTube Music each get their own set. It uses Morphe's own `Setting.importFromJSON`, which is a full replace, so it runs **only once** (a marker in a separate preferences store is set after it succeeds) and never touches settings again, keeping any changes you make later. Clearing the app's data brings the defaults back.
 
 The patch is in [`defaults/`](defaults), mirroring the update notifier: a patch bundles the settings JSON per app (`patches/src/main/resources/defaults/`) and adds a content provider that schedules the import a few seconds after the app starts (so Morphe's settings are loaded first). The workflow builds `kingd2n-defaults.mpp` and applies it to both apps. To change the defaults, export your settings from the app (Morphe settings → copy/export), drop them into the matching JSON, and push.
+- `Spoof video streams` is off by default in YouTube Music. Since December 2026 YouTube cuts the visionOS client after about a minute, and mounted over the stock app the real Google Play services make spoofing unnecessary. Installs that still use the visionOS client get it turned off once; turn it on again under Morphe > Advanced and it stays on.
 
 ## Update notifications
 
